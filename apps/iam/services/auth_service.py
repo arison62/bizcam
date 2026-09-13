@@ -43,7 +43,12 @@ class AuthService:
             raise AuthenticationError(message = "Account disabled.")
 
         with transaction.atomic():
-            device = device_service.resolve_device(user, device_identifier, platform)
+            device = device_service.resolve_device(
+                user = user , 
+                device_identifier = device_identifier,
+                platform = platform,
+                user_agent_str = user_agent,
+            )
 
             session_id = uuid.uuid4()
             access, refresh = generate_token_pair(user, session_id)
