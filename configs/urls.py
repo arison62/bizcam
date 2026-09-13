@@ -18,6 +18,9 @@ from django.contrib import admin
 from django.urls import path, include
 from apps.iam.views import index
 from apps.core.api.api import api
+from apps.iam.api.auth import router as auth_router
+
+api.add_router('auth', auth_router)
 
 
 urlpatterns = [

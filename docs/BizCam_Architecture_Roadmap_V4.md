@@ -2232,7 +2232,7 @@ La logique métier principale ne doit pas être enfouie dans les handlers.
 
 BizCam sera organisé comme un **modular monolith Django composé d'applications autonomes**.
 
-Le découpage en apps n'est pas un simple découpage technique des tables. Chaque app possède un **périmètre fonctionnel clair**, ses modèles, ses services, ses selectors, ses schémas API et ses tests.
+Le découpage en apps n'est pas un simple découpage technique des tables. Chaque app possède un **périmètre fonctionnel clair**, ses modèles, ses services, ses selectors lorsque des requêtes complexes le justifient, ses schémas API et ses tests. Il n'existe pas de couche Repository générique dans BizCam : l'ORM Django est utilisé directement depuis les services et les selectors.
 
 La première app du projet est `core`.
 
@@ -2612,7 +2612,6 @@ app_name/
 ├── permissions.py
 ├── events.py
 ├── tasks.py
-├── repositories.py   # uniquement si une abstraction est réellement nécessaire
 └── tests/
     ├── unit/
     ├── integration/
@@ -2620,6 +2619,21 @@ app_name/
 ```
 
 Une petite app peut conserver des fichiers simples (`models.py`, `services.py`, etc.). L'organisation en sous-packages devient obligatoire uniquement lorsque la taille du domaine le justifie.
+
+### Accès aux données : ORM Django, QuerySets et Selectors
+
+BizCam n'introduit pas de couche Repository abstraite. Django ORM est déjà l'abstraction de persistance utilisée par le projet.
+
+Règles :
+
+- les opérations CRUD simples utilisent directement `Model.objects` ;
+- les requêtes réutilisables sur un modèle sont encapsulées dans des `QuerySet`/Managers ;
+- les requêtes multi-modèles, de reporting ou de sélection complexes sont placées dans `selectors/` sous forme de fonctions ;
+- les Services orchestrent les opérations métier et peuvent appeler directement l'ORM ou les selectors ;
+- aucune signature de service ne reçoit de paramètre `*_repository=None` ;
+- une abstraction supplémentaire n'est introduite que si un besoin concret apparaît (backend multiple, source externe, cache spécialisé ou autre frontière technique réelle).
+
+Cette décision est volontaire : elle évite une surcouche de classes qui ne fournit aucune substitution réelle de backend et réduit le couplage artificiel entre Services et persistance.
 
 ---
 

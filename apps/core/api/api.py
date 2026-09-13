@@ -19,6 +19,7 @@ from ninja.errors import (
     ValidationError as NinjaValidationError,
 )
 
+from apps.core.api.router import BizcamAPIBaseRouter
 from apps.core.api.schemas import (
     ErrorDetail,
     ErrorPayload,
@@ -28,7 +29,7 @@ from apps.core.api.schemas import (
 from apps.core.context import get_current_correlation_id
 from apps.core.exceptions import BusinessError
 
-logger = logging.getLogger("app.core.api")
+logger = logging.getLogger(__name__)
 
 
 api = NinjaAPI(
@@ -37,6 +38,7 @@ api = NinjaAPI(
     description="BizCam — modular business platform API.",
     docs_url="/docs" if settings.DEBUG else None,
     openapi_url="/openapi.json" if settings.DEBUG else None,
+    default_router=BizcamAPIBaseRouter()
 )
 
 

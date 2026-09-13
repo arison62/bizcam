@@ -8,7 +8,7 @@
 1. [Philosophie architecturale](#1-philosophie-architecturale)
 2. [Structure du projet](#2-structure-du-projet)
 3. [Les DTOs avec Pydantic](#3-les-dtos-avec-pydantic)
-4. [La couche Repository](#4-la-couche-repository)
+4. [Accès aux données : ORM, QuerySets et Selectors](#4-accès-aux-données--orm-querysets-et-selectors)
 5. [La couche Service](#5-la-couche-service)
 6. [L'Event Bus métier](#6-levent-bus-métier)
 7. [La couche API avec Django Ninja](#7-la-couche-api-avec-django-ninja)
@@ -16,7 +16,7 @@
 9. [L'asynchrone et Huey](#9-lasynchrone-et-huey)
 10. [La généricité : TypeVar, Generic et Type[T]](#10-la-généricité--typevar-generic-et-typet)
 11. [Gérer les champs calculés et les annotations Django](#11-gérer-les-champs-calculés-et-les-annotations-django)
-12. [Multi-tenant, RLS et Sécurité](#12-multi-tenant-rls-et-sécurité)
+12. [Multi-tenant, autorisation applicative et sécurité](#12-multi-tenant-autorisation-applicative-et-sécurité)
 13. [Exemple complet end-to-end](#13-exemple-complet-end-to-end)
 14. [Anti-patterns & FAQ](#14-anti-patterns--faq)
 
@@ -40,8 +40,8 @@ Dans l'architecture BizCam (modular monolith), les frontières entre domaines so
 │  Logique métier (Services)                                  │
 │  → Orchestration, règles métier, émission d'événements      │
 ├─────────────────────────────────────────────────────────────┤
-│  Accès données (Repositories)                               │
-│  → ORM Django, QuerySets, pagination, RLS                   │
+│  Accès données (ORM / QuerySets / Selectors)                 │
+│  → Django ORM, requêtes réutilisables, sélections complexes │
 ├─────────────────────────────────────────────────────────────┤
 │  Modèles Django + PostgreSQL                                │
 │  → Multi-tenant, contraintes, audit, Outbox               │
@@ -52,8 +52,9 @@ Dans l'architecture BizCam (modular monolith), les frontières entre domaines so
 
 | Couche | Responsabilité | Interdit |
 |--------|---------------|----------|
-| **Repository** | Accès ORM, préchargement relations, pagination, scope tenant | Logique métier, appels HTTP |
-| **Service** | Logique métier, orchestration, validation règles, émission événements | `request`, `HttpResponse`, QuerySet en sortie |
+| **ORM / QuerySet** | Persistance, composition de requêtes, préchargement, annotations | Logique métier, appels HTTP |
+| **Selector** | Requête de lecture complexe ou multi-modèle réutilisable | Mutation métier, appels HTTP |
+| **Service** | Logique métier, orchestration, validation, transactions, émission d'événements | `request`, `HttpResponse` |
 | **DTO** | Transport de données typé, conversion Model→Struct | Logique métier, accès DB |
 | **View/API** | Glue : valider entrée → appeler Service → formater sortie | Logique métier, requêtes ORM directes |
 | **Event Bus** | Découplage par événements métiers typés | CRUD brut, cascades infinies |
@@ -89,16 +90,15 @@ bizcam/
 │   │   ├── events/
 │   │   │   └── base.py                # EventBus, BaseEvent
 │   │   ├── exceptions.py              # BusinessError
-│   │   ├── repositories/
-│   │   │   └── base.py                # Mixin pagination
-│   │   └── middleware.py              # OrganizationContextMiddleware (RLS)
+│   │   ├── selectors/                  # Sélections techniques complexes si nécessaires
+│   │   └── middleware.py              # Contexte de requête applicatif
 │   │
 │   ├── iam/
 │   │   ├── models.py                  # User, Membership, Role, Permission, Session, Device, MFADevice
 │   │   ├── schemas/
 │   │   │   └── dtos.py
-│   │   ├── repositories/
-│   │   │   └── user_repository.py
+│   │   ├── selectors/
+│   │   │   └── users.py
 │   │   ├── services/
 │   │   │   └── iam_service.py
 │   │   ├── events.py                  # UserRegistered, UserDeactivated
@@ -111,15 +111,12 @@ bizcam/
 │   │   │   └── inertia_views.py
 │   │   └── apps.py                    # Discovery EventBus
 │   │
-│   ├── organizations/                 # Organization, Branch
 │   ├── catalog/                       # Product, Category, Tax
 │   ├── crm/                           # Customer
 │   ├── sales/                         # Sale (Aggregate Root), SaleLine
 │   ├── inventory/                     # Stock, StockMovement, Warehouse
 │   ├── finance/                       # Payment, Invoice, Refund
 │   ├── notifications/                 # Notification, NotificationDelivery
-│   ├── files/                         # File, StorageObject
-│   ├── events/                        # OutboxMessage
 │   └── sync/                          # MobileOperation, SyncConflict
 │
 ├── api/                               # Point d'entrée Ninja global
@@ -231,76 +228,122 @@ class UserCreateDTO(BaseDTO):
 
 ---
 
-## 4. La couche Repository
+## 4. Accès aux données : ORM, QuerySets et Selectors
 
-### La règle de la frontière
+BizCam n'utilise pas de couche Repository générique. Le projet repose volontairement sur le **Django ORM** comme abstraction de persistance. L'objectif est d'éviter une couche supplémentaire qui ne ferait que déléguer vers `Model.objects` sans fournir de réelle substitution technique.
 
-| Méthode | Retour | Usage |
-|---------|--------|-------|
-| `_get_base_queryset()` / `filter_*()` | `QuerySet[Model]` | **Interne** : composition, filtres additionnels |
-| `get_by_id()` / `list_*()` | `Optional[Model]` / `List[Model]` | **Externe** : résultats finaux |
-| `paginate_*()` | `PaginatedResult[DTO]` | **Externe** : listes exposées UI/API |
+### 4.1 Opérations simples : ORM direct
 
-**Le QuerySet ne quitte jamais le Service.** La frontière Repository→Service expose des modèles chargés ou des DTOs paginés.
+Pour un CRUD simple ou une lecture ponctuelle, le Service utilise directement le modèle Django :
 
 ```python
-# apps/iam/repositories/user_repository.py
-from typing import Optional, List
-from django.db.models import QuerySet
-from django.core.paginator import Paginator
-
 from apps.iam.models import User
-from apps.iam.schemas.dtos import UserListItemDTO, PaginatedResult
 
-
-class UserRepository:
-    # ─── Interne : QuerySet pour composition ───
-
-    def _get_base_queryset(self) -> QuerySet[User]:
-        return User.objects.select_related("profile").prefetch_related("groups")
-
-    def filter_active(self) -> QuerySet[User]:
-        return self._get_base_queryset().filter(is_active=True)
-
-    def filter_by_organization(self, org_id: int) -> QuerySet[User]:
-        return self._get_base_queryset().filter(memberships__organization_id=org_id)
-
-    # ─── Externe : résultats finaux ───
-
-    def get_by_id(self, pk: int) -> Optional[User]:
-        try:
-            return self._get_base_queryset().get(pk=pk)
-        except User.DoesNotExist:
-            return None
-
-    def list_all(self, limit: int = 100) -> List[User]:
-        return list(self._get_base_queryset()[:limit])
-
-    # ─── Externe : pagination typée ───
-
-    def paginate(
-        self,
-        queryset: QuerySet[User],
-        page: int = 1,
-        per_page: int = 20,
-    ) -> PaginatedResult[UserListItemDTO]:
-        paginator = Paginator(queryset, per_page)
-        page_obj = paginator.get_page(page)
-
-        return PaginatedResult[UserListItemDTO](
-            items=UserListItemDTO.from_models(page_obj.object_list),
-            total=paginator.count,
-            page=page_obj.number,
-            per_page=per_page,
-            pages=paginator.num_pages,
-        )
+user = User.objects.filter(id=user_id, is_active=True).first()
 ```
+
+Aucune classe `UserRepository` n'est nécessaire.
+
+### 4.2 Requêtes réutilisables : Custom QuerySet / Manager
+
+Lorsqu'une sélection est utile à plusieurs endroits et appartient naturellement à un modèle, elle est exprimée dans un `QuerySet` :
+
+```python
+from django.db import models
+from django.db.models import Q
+
+
+class UserQuerySet(models.QuerySet):
+    def active(self):
+        return self.filter(is_active=True)
+
+    def by_email_or_phone(self, identifier: str):
+        return self.filter(
+            Q(email__iexact=identifier) | Q(phone=identifier)
+        )
+
+
+class User(...):
+    objects = UserQuerySet.as_manager()
+```
+
+Utilisation :
+
+```python
+User.objects.active().by_email_or_phone(identifier).first()
+```
+
+Le `QuerySet` reste chaînable, composable et exploite directement toutes les capacités de Django ORM (`select_related`, `prefetch_related`, `annotate`, filtres, etc.).
+
+### 4.3 Sélections complexes : `selectors/`
+
+Une requête devient un **Selector** lorsque sa responsabilité dépasse naturellement un seul modèle : hiérarchie Organization + `propagate`, jointures complexes, agrégations multi-modèles, projections de reporting, ou sélection sécurisée d'un agrégat.
+
+Un Selector est une fonction, pas une classe Repository :
+
+```python
+# apps/iam/selectors/role_assignments.py
+from uuid import UUID
+from django.db.models import QuerySet
+
+from apps.iam.models import RoleAssignment
+
+
+def get_covering_assignments(
+    membership_id: UUID,
+    target_organization_id: UUID,
+) -> QuerySet[RoleAssignment]:
+    # La logique de hiérarchie / propagate est implémentée en Python/Django.
+    # Une requête récursive PostgreSQL peut être utilisée comme outil SQL
+    # appelé par Django si nécessaire, mais jamais comme logique persistée
+    # dans la base.
+    ...
+```
+
+### 4.4 Règles de sélection
+
+- Un Selector retourne des modèles ou des QuerySets, jamais de logique métier cachée.
+- Un Selector ne modifie pas l'état métier.
+- Les mutations appartiennent aux Services.
+- Les Services peuvent appeler directement `Model.objects` pour les accès simples.
+- Les QuerySets portent les filtres naturellement attachés à leur modèle.
+- Les Selectors portent les lectures complexes qui doivent être réutilisées.
+
+### 4.5 Pourquoi cette décision
+
+Le projet utilise PostgreSQL avec Django comme seule implémentation de persistance. Une injection de `UserRepository=None`, suivie de `repository or UserRepository()`, n'apporte aucune substitution réelle de backend et ajoute du code aux Services et aux tests.
+
+Les tests utilisent donc la vraie base de données de test Django/PostgreSQL. Ils valident simultanément :
+
+- le comportement métier ;
+- les relations ORM ;
+- les contraintes PostgreSQL ;
+- les requêtes réelles ;
+- les comportements `select_related` / `prefetch_related` ;
+- les frontières tenant et organisationnelles.
+
+### 4.6 Ce qui n'est plus autorisé
+
+```text
+❌ UserRepository
+❌ MembershipRepository
+❌ RoleRepository
+❌ SessionRepository
+❌ DeviceRepository
+❌ paramètres service *_repository=None
+❌ container artificiel pour injecter ces repositories
+```
+
+Une abstraction de persistance ne sera introduite que lorsqu'un besoin concret et durable l'impose : plusieurs backends réels, source externe, cache spécialisé, ou frontière technique indépendante de Django ORM.
 
 ---
 
 ## 5. La couche Service
 
-Le Service est **agnostique du transport**. Il ne voit jamais `request`, ne retourne jamais de `QuerySet`, et orchestre les repositories.
+Les Services utilisent directement Django ORM et les Selectors. Il n'existe pas de couche Repository entre le domaine et la persistance.
+
+
+Le Service est **agnostique du transport**. Il ne voit jamais `request`. Il orchestre les opérations métier, les transactions, l'ORM Django et les Selectors lorsque nécessaire.
 
 ```python
 # apps/core/exceptions.py
@@ -312,65 +355,61 @@ class BusinessError(Exception):
 ```python
 # apps/iam/services/iam_service.py
 from dataclasses import dataclass
-from typing import Optional
 from datetime import datetime
 
 from apps.core.exceptions import BusinessError
 from apps.core.events.base import EventBus
-from apps.iam.repositories.user_repository import UserRepository
-from apps.iam.schemas.dtos import UserProfileDTO, UserListItemDTO, PaginatedResult
+from apps.iam.models import User
 from apps.iam.events import UserRegistered
 
 
 @dataclass
 class UserRegistrationResult:
-    user: "User"
+    user: User
     welcome_email_sent: bool
 
 
 class IAMService:
-    def __init__(self, user_repo: UserRepository = None):
-        self.user_repo = user_repo or UserRepository()
-
     def register_user(self, email: str, name: str) -> UserRegistrationResult:
-        if self.user_repo.filter_active().filter(email=email).exists():
+        if User.objects.active().filter(email=email).exists():
             raise BusinessError("Cet email est déjà utilisé.")
 
-        user = self.user_repo.create(email=email, name=name)
+        user = User.objects.create_user(email=email, name=name)
 
-        # Émission d'événement métier
         EventBus.emit(UserRegistered(
             user_id=user.id,
             email=user.email,
-            registered_at=datetime.utcnow()
+            registered_at=datetime.utcnow(),
         ))
 
         return UserRegistrationResult(user=user, welcome_email_sent=True)
 
-    def search_users(self, organization_id: int, page: int = 1) -> PaginatedResult[UserListItemDTO]:
-        qs = self.user_repo.filter_by_organization(organization_id)
-        return self.user_repo.paginate(qs, page=page, per_page=20)
+    def search_users(self, organization_id, page: int = 1):
+        from apps.iam.selectors.users import list_users_by_organization
+        users = list_users_by_organization(organization_id)
+        # La pagination/DTO peut ensuite être appliquée par le Service.
+        return users
 
-    def get_user_profile(self, user_id: int) -> Optional[UserProfileDTO]:
-        user = self.user_repo.get_by_id(user_id)
-        return UserProfileDTO.from_model(user) if user else None
+    def get_user_profile(self, user_id):
+        user = User.objects.filter(id=user_id).first()
+        return user
 ```
 
 ### Injection de dépendances
 
-Django n'a pas d'IoC container. Utilisez des **valeurs par défaut** ou des **factories simples** :
+Le Service n'utilise pas de conteneur DI pour injecter une couche de persistance fictive.
+
+Django gère naturellement la dépendance vers son ORM. Les dépendances métier réelles — par exemple `InventoryService` depuis `SalesService` — peuvent être fournies explicitement lorsque cela améliore la composition ou les tests.
 
 ```python
-# Approche manuelle (recommandée)
-def __init__(self, user_repo: UserRepository = None):
-    self.user_repo = user_repo or UserRepository()
-
-# Approche container par app
-class IAMContainer:
-    @staticmethod
-    def get_service() -> IAMService:
-        return IAMService(user_repo=UserRepository())
+class SalesService:
+    def __init__(self, inventory_service: InventoryService | None = None):
+        self.inventory_service = inventory_service or InventoryService()
 ```
+
+Cette injection concerne un **service métier réel**, pas un wrapper autour de `Model.objects`.
+
+Pour les tests, Django `TestCase`/`TransactionTestCase` et PostgreSQL de test sont la référence ; le mocking est réservé aux dépendances externes ou coûteuses lorsqu'il apporte une vraie valeur.
 
 ---
 
@@ -426,7 +465,7 @@ C'est exactement ce que fait une banque : un virement est un fait acté dès l'�
 ### 6.3 Le modèle `OutboxMessage`
 
 ```python
-# apps/events/models.py
+# apps/core/models/outbox.py
 import uuid
 from django.db import models
 
@@ -511,7 +550,7 @@ Le payload n'est jamais modifié après écriture : c'est un fait historique, au
 ### 6.4 Écriture : toujours dans la transaction métier, jamais après
 
 ```python
-# apps/events/outbox.py
+# apps/core/events/outbox.py
 from django.db import transaction, models as djmodels
 from django.utils import timezone
 from .models import OutboxMessage
@@ -597,7 +636,7 @@ class EventBus:
         # — le fan-out vers les handlers a lieu au moment du relais (6.6/6.7).
         durable = [p for _, p in subscribers if p != EventPriority.SYNC]
         if durable:
-            from apps.events.outbox import write_event
+            from apps.core.events.outbox import write_event
             hint = "IMMEDIATE" if EventPriority.ASYNC in durable else "BATCH"
             write_event(
                 organization_id=organization_id,
@@ -626,25 +665,13 @@ Deux mécanismes complémentaires, pas concurrents :
 - **Polling périodique** : la seule source de vérité durable. Toujours actif.
 - **`LISTEN`/`NOTIFY`** : optimisation de latence uniquement. Une notification Postgres n'est **jamais persistée** — si aucun listener n'est connecté au moment du `NOTIFY`, elle est perdue sans retour, silencieusement. Le polling reste donc obligatoire comme filet de sécurité, `NOTIFY` ne fait que réveiller le relais plus tôt que le prochain tick.
 
-```sql
--- Déclenché à chaque écriture d'un message Outbox
-CREATE OR REPLACE FUNCTION notify_outbox_message()
-RETURNS TRIGGER AS $$
-BEGIN
-    IF NEW.dispatch_hint = 'IMMEDIATE' THEN
-        PERFORM pg_notify('outbox_channel', NEW.id::text);
-    END IF;
-    RETURN NEW;
-END;
-$$ LANGUAGE plpgsql;
-
-CREATE TRIGGER trg_notify_outbox
-    AFTER INSERT ON events_outboxmessage
-    FOR EACH ROW EXECUTE FUNCTION notify_outbox_message();
+```text
+Aucun trigger PostgreSQL n'est utilisé.
+Le relais Outbox est réveillé par Huey/PostgresHuey et le polling de sécurité reste la source de vérité.
 ```
 
 ```python
-# apps/events/tasks.py
+# apps/core/events/tasks.py
 from datetime import timedelta
 import random
 
@@ -693,7 +720,7 @@ def poll_outbox_fallback():
 Un message peut être délivré plusieurs fois (crash entre traitement et marquage `PROCESSED`) ou avoir plusieurs handlers dont certains ont déjà réussi lors d'une tentative précédente. `ProcessedMessage` (6.3) tranche les deux cas au niveau le plus fin : par couple `(message, handler)`.
 
 ```python
-# apps/events/tasks.py (suite)
+# apps/core/events/tasks.py (suite)
 
 def _process_message(message_id) -> None:
     msg = OutboxMessage.objects.get(id=message_id)
@@ -743,7 +770,7 @@ def generate_invoice(payload: dict) -> None:
 ### 6.8 Retry, backoff et politique par criticité
 
 ```python
-# apps/events/tasks.py (suite)
+# apps/core/events/tasks.py (suite)
 
 def _finalize(msg: OutboxMessage, all_succeeded: bool) -> None:
     if all_succeeded:
@@ -807,7 +834,7 @@ Principe non négociable : un message `DEAD` ne remet **jamais** en cause le fai
 Le scénario C nécessite un mécanisme explicite, souvent oublié — l'équivalent du *visibility timeout* de SQS :
 
 ```python
-# apps/events/tasks.py (suite)
+# apps/core/events/tasks.py (suite)
 
 @huey.periodic_task(huey.crontab(minute="*/2"))
 def reap_stuck_messages():
@@ -955,7 +982,7 @@ def users_list_inertia(request):
 
 ### Stratégie : Sync first, async where it hurts
 
-L'ORM Django est synchrone. Ne le combattez pas. Gardez Repositories et Services **synchrone par défaut**.
+L'ORM Django est synchrone. Ne le combattez pas. Gardez l'ORM et les Services **synchrones par défaut**.
 
 Un service métier ne doit avoir qu'**une seule implémentation** — `register_user()`, pas `register_user()` **et** `register_user_async()`. Deux versions d'un même cas d'utilisation finissent presque toujours par diverger silencieusement (l'une émet un événement, l'autre l'oublie ; l'une valide une règle, l'autre non). Une opération I/O-bound annexe à l'inscription (vérification email externe, envoi SMS) ne justifie pas de dupliquer tout le service : elle passe par un handler Outbox asynchrone (section 6), pas par une méthode `_async` jumelle.
 
@@ -995,7 +1022,7 @@ huey = PostgresHuey(
 )
 ```
 
-Les tâches `relay_outbox_batch`, `poll_outbox_fallback` et `reap_stuck_messages` sont définies section 6.6/6.10 dans `apps/events/tasks.py` — c'est la seule définition faisant foi pour ce fichier.
+Les tâches `relay_outbox_batch`, `poll_outbox_fallback` et `reap_stuck_messages` sont définies dans `apps/core/events/tasks.py` — `core` porte l'infrastructure Outbox et Huey, pas un domaine métier.
 
 > **Règle** : Créez une méthode `async` uniquement si vous faites 10+ requêtes DB **concurrentes**, ou si l'appel externe conditionne directement la réponse HTTP. Sinon, passez par l'Outbox.
 
@@ -1092,7 +1119,7 @@ class UserStatsDTO(BaseDTO):
         })
 ```
 
-**Dans le Repository :**
+**Dans le Selector ou directement dans le Service :**
 
 ```python
 def get_user_stats(self, user_id: int) -> Optional[UserStatsDTO]:
@@ -1114,27 +1141,28 @@ def get_user_stats(self, user_id: int) -> Optional[UserStatsDTO]:
 |-----------|-----------|
 | 1-2 champs annotés, DTO réutilisé | `from_model()` + `model_copy(update=...)` |
 | Calcul toujours pertinent, pas de liste | `@property` sur le modèle Django |
-| Liste avec 3+ annotations complexes | Dict explicite dans le Repository |
+| Liste avec 3+ annotations complexes | Dict explicite dans le Selector ou le Service |
 
 > **⚠️ Danger** : Les `@property` qui font des requêtes DB créent des N+1. Préférez `annotate()` pour les listes.
 
 ---
 
-## 12. Multi-tenant, RLS et Sécurité
+## 12. Multi-tenant, autorisation applicative et sécurité
 
 ### Architecture multi-tenant BizCam
 
 ```text
 User
  └── Membership (ACTIVE)
-       └── Organization
-             └── Branch (scope opérationnel)
+       └── Organization racine
+             └── Organization descendants
 ```
 
 Toute requête métier doit être évaluée comme :
 
 ```text
-current_user → membership → organization → branch scope → ressource
+current_user → membership → tenant root → role assignment
+             → organization scope → permission → object → business rules
 ```
 
 Jamais comme :
@@ -1143,58 +1171,71 @@ Jamais comme :
 resource_id → objet
 ```
 
-### Row Level Security PostgreSQL
+### Pas de RLS PostgreSQL
 
-Chaque table métier porte `organization_id`. La RLS est activée et **forcée** :
+BizCam n'utilise pas Row Level Security comme mécanisme d'autorisation. La sécurité multi-tenant est implémentée dans Django. PostgreSQL fournit la persistance et l'intégrité structurelle ; il n'exécute aucune logique d'autorisation applicative.
 
-```sql
-ALTER TABLE sales_sale ENABLE ROW LEVEL SECURITY;
-ALTER TABLE sales_sale FORCE ROW LEVEL SECURITY;
+Cette décision implique que les Services et Selectors doivent toujours recevoir ou déterminer explicitement le contexte d'organisation et ne doivent jamais effectuer une requête métier uniquement à partir d'un identifiant objet fourni par le client.
 
-CREATE POLICY organization_isolation ON sales_sale
-    USING (organization_id = current_setting('app.organization_id', true)::uuid)
-    WITH CHECK (organization_id = current_setting('app.organization_id', true)::uuid);
-```
+### Autorisation organisationnelle
 
-### Middleware Django
-
-```python
-# apps/core/middleware.py
-from django.db import connection
-from django.utils.deprecation import MiddlewareMixin
-
-class OrganizationContextMiddleware(MiddlewareMixin):
-    def process_request(self, request):
-        organization_id = getattr(request.user, "active_organization_id", None)
-        if organization_id:
-            with connection.cursor() as cursor:
-                cursor.execute(
-                    "SET LOCAL app.organization_id = %s",
-                    [str(organization_id)]
-                )
-```
-
-> **Point de vigilance PgBouncer** : `SET LOCAL` n'a d'effet que pour la transaction en cours. En mode *transaction pooling*, chaque requête doit s'exécuter dans sa propre transaction explicite.
-
-### Modèle d'autorisation complet
+Le moteur IAM repose sur :
 
 ```text
-Authentication
-      +
 Membership
-      +
-Role
-      +
-Permission
-      +
-Organization scope (RLS)
-      +
-Branch scope (applicatif)
-      +
-Object ownership
-      +
-Business rules
+   ↓
+RoleAssignment
+   ├── Role
+   ├── Organization
+   └── propagate
+         ↓
+Organization hierarchy
 ```
+
+Les permissions sont atomiques et explicitement attribuées. Aucun wildcard, pattern ou héritage implicite n'existe.
+
+### Principe d'object-level authorization
+
+Pour `GET /sales/{id}` :
+
+1. récupérer la vente ;
+2. déterminer son `organization_id` ;
+3. vérifier que l'organisation appartient au tenant de la Membership courante ;
+4. vérifier la couverture par `RoleAssignment` et `propagate` ;
+5. vérifier la permission explicite ;
+6. appliquer les règles métier ;
+7. retourner l'objet seulement après tous les contrôles.
+
+Une ressource d'un autre tenant doit apparaître comme inexistante au niveau API lorsque la politique de sécurité le recommande (par exemple 404 pour éviter l'énumération).
+
+### Hiérarchie Organization et `propagate`
+
+`propagate=False` couvre uniquement l'organisation d'ancrage.
+
+`propagate=True` couvre l'organisation d'ancrage et ses descendants.
+
+La détermination des descendants est une responsabilité du code Django, typiquement dans un Selector IAM.
+
+### Règle de deny by default
+
+```text
+Permission absente            → DENY
+Membership absente/inactive   → DENY
+RoleAssignment révoquée       → DENY
+RoleAssignment expirée        → DENY
+Organisation hors périmètre   → DENY
+Tenant différent              → DENY
+platform_only via RBAC tenant → DENY
+```
+
+### Séparation des responsabilités
+
+Les responsabilités sont strictement séparées :
+
+- `iam` détermine l'autorisation ;
+- chaque app métier détermine ses règles métier ;
+- `core` assure l'audit, les événements de sécurité, les fichiers et l'Outbox ;
+- PostgreSQL garantit uniquement les contraintes structurelles définies dans le schéma.
 
 ---
 
@@ -1206,17 +1247,15 @@ Business rules
 # apps/sales/services/sales_service.py
 from apps.core.events.base import EventBus
 from apps.sales.events import SaleConfirmed
-from apps.sales.repositories.sale_repository import SaleRepository
 from apps.inventory.services.inventory_service import InventoryService
 
 
 class SalesService:
-    def __init__(self, sale_repo=None, inventory_service=None):
-        self.sale_repo = sale_repo or SaleRepository()
+    def __init__(self, inventory_service: InventoryService | None = None):
         self.inventory_service = inventory_service or InventoryService()
 
     def confirm_sale(self, sale_id: int, user_id: int) -> Sale:
-        sale = self.sale_repo.get_by_id(sale_id)
+        sale = Sale.objects.select_for_update().filter(id=sale_id).first()
         if not sale or sale.status != "DRAFT":
             raise BusinessError("Vente non confirmable.")
 
@@ -1229,7 +1268,8 @@ class SalesService:
             )
 
         # Mise à jour statut
-        self.sale_repo.update(sale, status="CONFIRMED")
+        sale.status = "CONFIRMED"
+        sale.save(update_fields=["status", "updated_at"])
 
         # Émission événement
         EventBus.emit(SaleConfirmed(
@@ -1287,26 +1327,26 @@ def ready(self):
 | Anti-pattern | Pourquoi c'est dangereux |
 |-------------|-------------------------|
 | **Signaux Django natifs** (`post_save`) | Globaux, invisibles, exécutés dans la transaction, difficiles à tester |
-| **QuerySet qui traverse le Service** | Fuite d'abstraction ORM, risques de N+1, non sérialisable |
+| **Service qui retourne un QuerySet brut à l'API** | Fuite de persistance dans la couche transport |
 | **Événement pour chaque `.save()`** | Bruit, perte de sémantique métier |
 | **Handler qui émet un autre événement** | Cascade invisible (event spaghetti) |
-| **Service qui importe `request`** | Non réutilisable en CLI/Celery/Huey |
-| **Repository qui retourne des dicts** | Perte du typage, pas de complétion IDE |
+| **Service qui importe `request`** | Non réutilisable en CLI/Huey/Jobs |
+| **Selector ou Service qui retourne des dicts non typés** | Perte du contrat DTO |
 | **Mettre `Generic[T]` sur `BaseDTO`** | Crée des types circulaires et brise l'inférence |
-| **Accès inter-tenant** | Violation de la règle d'isolation Organization/Branch |
+| **Accès inter-tenant** | Violation de la règle d'isolation entre tenants et Organizations |
 | **Paiement synchrone sans idempotence** | Double paiement en cas de retry réseau |
 
 ### ✅ Check-list de revue de code
 
 - [ ] Le Service ne contient aucun import de `django.http`
-- [ ] Le Repository ne contient aucune logique métier
 - [ ] Les DTOs sont des Pydantic `BaseModel`, pas des dicts
 - [ ] Les événements sont métiers (`SaleConfirmed`) pas techniques (`ObjectSaved`)
 - [ ] La pagination retourne un `PaginatedResult[DTO]`
 - [ ] Les handlers async utilisent `DEFERRED` ou `ASYNC` selon le besoin
 - [ ] Chaque app s'enregistre elle-même dans son `AppConfig.ready()`
 - [ ] `Generic[T]` n'est utilisé que sur les conteneurs (`PaginatedResult`), pas sur `BaseDTO`
-- [ ] La RLS PostgreSQL est activée et forcée sur chaque table métier
+- [ ] Aucun contrôle de sécurité ne dépend de RLS PostgreSQL
+- [ ] Les Services/Selectors appliquent explicitement le tenant et le scope Organization
 - [ ] Les opérations state-changing écrivent dans l'Outbox dans la même transaction
 - [ ] Les secrets (MFA, mots de passe, tokens) ne sont jamais loggés ni exposés en API
 
@@ -1318,8 +1358,8 @@ R : Ils sont globaux, non typés, exécutés de manière opaque, et courent dans
 **Q : Quand créer un événement ?**  
 R : Quand une action métier déclenche un effet de bord dans une autre app bounded context. Pas pour du CRUD pur.
 
-**Q : Le Repository doit-il être async ?**  
-R : Non, sauf si vous avez des endpoints faisant 10+ requêtes DB concurrentes. Utilisez `sync_to_async` dans le Service.
+**Q : Faut-il créer un Repository pour abstraire Django ORM ?**  
+R : Non. Utilisez directement `Model.objects`, des Custom QuerySets/Managers pour les requêtes réutilisables et des Selectors pour les lectures complexes. Une abstraction de persistance n'est introduite que lorsqu'un besoin technique réel et durable le justifie.
 
 **Q : Pydantic partout ne crée-t-il pas de la lourdeur ?**  
 R : Au contraire, cela unifie la sérialisation entre Ninja, Inertia, et vos tests. Un seul langage de structuration pour tout le projet.
@@ -1330,18 +1370,18 @@ R : `from_attributes=True` ne gère pas les champs calculés, les propriétés c
 **Q : Pourquoi Huey + PostgreSQL plutôt que Celery + Redis ?**  
 R : BizCam vise un coût d'hébergement minimal en V1. `PostgresHuey` (psycopg 3.2+) utilise LISTEN/NOTIFY sans polling ni dépendance Redis.
 
-**Q : Comment gérer le scope Branch quand RLS ne couvre que Organization ?**  
-R : La RLS par `organization_id` est la frontière de sécurité absolue. Le filtrage par branche se fait au niveau applicatif (selectors Django) car une Membership peut donner accès à un sous-ensemble de branches.
+**Q : Comment gérer le scope hiérarchique Organization ?**  
+R : La hiérarchie `Organization.parent_id/root_id` et la propagation `RoleAssignment.propagate` sont calculées dans Django. Les Selectors IAM servent aux lectures complexes ; aucune RLS ni logique d'autorisation n'est déléguée à PostgreSQL.
 
 ---
 
 ## Conclusion
 
 Cette architecture vous donne :
-- **Testabilité** : les Services se testent sans base de données
-- **Clarté** : chaque couche a une responsabilité unique
+- **Testabilité** : les Services et Selectors qui utilisent l'ORM sont testés avec la vraie base de données de test Django/PostgreSQL
+- **Clarté** : chaque couche a une responsabilité unique, sans façade Repository inutile
 - **Évolutivité** : ajouter une app ne touche pas aux existantes
 - **Maintenabilité** : un nouveau développeur sait exactement où chercher quoi
-- **Sécurité** : RLS PostgreSQL + scope applicatif + audit + idempotence
+- **Sécurité** : scope applicatif Django + audit + idempotence + contraintes PostgreSQL
 
 Le coût initial est minime (quelques classes de base), le bénéfice croît exponentiellement avec la taille du projet.

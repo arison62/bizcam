@@ -61,19 +61,22 @@ INSTALLED_APPS = [
 ]
 
 MIDDLEWARE = [
-    'django.middleware.security.SecurityMiddleware',
-    'debug_toolbar.middleware.DebugToolbarMiddleware',
-    'django.contrib.sessions.middleware.SessionMiddleware',
-    'django.middleware.common.CommonMiddleware',
-    'django.middleware.csrf.CsrfViewMiddleware',
-    'django.contrib.auth.middleware.AuthenticationMiddleware',
-    
-    'apps.core.middleware.CorrelationIdMiddleware',
-    'apps.core.middleware.UserContextMiddleware',
-    
-    'inertia.middleware.InertiaMiddleware',
-    'django.contrib.messages.middleware.MessageMiddleware',
-    'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    "django.middleware.security.SecurityMiddleware",
+    "debug_toolbar.middleware.DebugToolbarMiddleware",   
+    "apps.core.middleware.CorrelationIdMiddleware",      
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "inertia.middleware.InertiaMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+
+    # BizCam
+    "apps.core.middleware.CorrelationIdMiddleware",      
+    "apps.iam.middleware.IAMSessionRevocationMiddleware",
+    "apps.iam.middleware.UserContextMiddleware",
+    "apps.iam.middleware.OrganizationContextMiddleware",
 ]
 
 ROOT_URLCONF = 'configs.urls'
@@ -104,6 +107,11 @@ CHANNEL_LAYERS = {
         },
     },
 }
+
+INTERNAL_IPS = [
+    "127.0.0.1",
+    "localhost",
+]
 
 # Database
 # https://docs.djangoproject.com/en/6.0/ref/settings/#databases
@@ -296,6 +304,15 @@ CACHES = {
         'BACKEND': 'django.core.cache.backends.redis.RedisCache',
         'LOCATION': env.str('REDIS_URL_CACHE'),
     }
+}
+
+# ==============================================================================
+# SESSION CACHE CONFIGURATION
+# ==============================================================================
+SESSION_CACHE = {
+    "POSITIVE_TTL": env.int("SESSION_CACHE_POSITIVE_TTL", default=300),
+    "NEGATIVE_TTL": env.int("SESSION_CACHE_NEGATIVE_TTL", default=30),
+    "VERSION": env.str("SESSION_CACHE_VERSION", default="v1"),
 }
 
 
