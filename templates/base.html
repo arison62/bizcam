@@ -1,0 +1,64 @@
+{% load static %}
+{% load django_vite %}
+<!DOCTYPE html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta http-equiv="X-UA-Compatible" content="IE=edge" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="csrf-token" content="{{ csrf_token }}" />
+
+    {# --- Variables SEO --- #}
+    {% with default_title="BizCam - Plateforme de gestion d'entreprise" %}
+    {% with default_desc="BizCam – Gérez vos ventes, stocks, finances et opérations en un seul outil SaaS modulaire, conçu pour les PME." %}
+    {% with default_img="/static/images/bizcam-logo.png" %}
+
+    <title>{% block title %}{{ seo_title|default:default_title }}{% endblock %}</title>
+
+    <!-- SEO Meta Tags -->
+    <meta name="description" content="{{ seo_description|default:default_desc }}" />
+    <meta name="keywords" content="{{ seo_keywords|default:'BizCam, ERP, gestion d\'entreprise, SaaS, PME, ventes, stocks, finances, Cameroun' }}" />
+    <meta name="author" content="BizCam" />
+    <meta name="robots" content="index, follow" />
+
+    <!-- Open Graph / Facebook -->
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content="{{ request.build_absolute_uri }}" />
+    <meta property="og:title" content="{{ seo_title|default:default_title }}" />
+    <meta property="og:description" content="{{ seo_description|default:default_desc }}" />
+    <meta property="og:image" content="{{ request.scheme }}://{{ request.get_host }}{{ seo_image|default:default_img }}" />
+    <meta property="og:locale" content="fr_FR" />
+    <meta property="og:site_name" content="BizCam" />
+
+    <!-- Twitter Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="{{ seo_title|default:default_title }}" />
+    <meta name="twitter:description" content="{{ seo_description|default:default_desc }}" />
+    <meta name="twitter:image" content="{{ request.scheme }}://{{ request.get_host }}{{ seo_image|default:default_img }}" />
+
+    {% endwith %}{% endwith %}{% endwith %}
+
+    <!-- Localisation (contexte initial : Cameroun) -->
+    <meta name="geo.region" content="CM" />
+    <meta name="geo.placename" content="Cameroun" />
+
+    <!-- Favicon -->
+    <link rel="icon" type="image/x-icon" href="{% static 'favicon.ico' %}" />
+    <link rel="manifest" href="{% static 'site.webmanifest' %}" />
+    <link rel="stylesheet" href="{% static 'css/base.css' %}" />
+    <link rel="canonical" href="{{ request.build_absolute_uri }}" />
+
+    {% block extra_head %}{% endblock %}
+  </head>
+  <body class="antialiased bg-gray-50 dark:bg-gray-900">
+    <a href="#main-content" class="sr-only focus:not-sr-only focus:absolute focus:top-4 focus:left-4 z-50 px-4 py-2 bg-blue-600 text-white rounded-lg">
+      Aller au contenu principal
+    </a>
+
+    <main id="main-content">
+        {% block content %}{% endblock %}
+    </main>
+
+    {% block extra_js %}{% endblock %}
+  </body>
+</html>

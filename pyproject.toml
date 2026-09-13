@@ -1,0 +1,32 @@
+[project]
+name = "bizcam"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "channels>=4.3.2",
+    "clamdpy>=0.2.0",
+    "daphne>=4.2.3",
+    "django>=6.0.7",
+    "django-environ>=0.14.0",
+    "django-ninja>=1.6.2",
+    "django-ninja-extra>=0.31.6",
+    "django-ninja-jwt>=5.4.5",
+    "django-vite>=3.1.0",
+    "dotenv>=0.9.9",
+    "huey>=3.3.2",
+    "inertia-django>=1.2.0",
+    "pillow>=12.3.0",
+    "psycopg2>=2.9.12",
+    "pydantic>=2.13.4",
+    "python-magic>=0.4.27",
+    "redis>=8.1.0",
+    "whitenoise>=6.12.0",
+]
+
+[dependency-groups]
+dev = [
+    "django-debug-toolbar>=7.0.0",
+    "pycycle>=0.0.8",
+]
