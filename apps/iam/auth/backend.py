@@ -1,8 +1,9 @@
 """
-apps/iam/auth/backend.py — Ninja authentication classes.
+Classes d'authentification pour Django Ninja[cite: 2].
 
-Strict Bearer auth. Delegates the "is this session still valid?" question 
-to `resolve_active_session` (which handles the cache-aside logic).
+Implémente une authentification stricte par jeton Bearer.
+La validation de l'état de la session (actif/révoqué) est déléguée 
+à `resolve_active_session` pour profiter de la couche de cache[cite: 2].
 """
 
 from __future__ import annotations
@@ -15,28 +16,27 @@ from apps.iam.auth.tokens import decode_access
 
 class JWTAuth(HttpBearer):
     """
-    Strict Bearer auth. 
-    Rejects with 401 if the token is missing, invalid, or session revoked.
+    Authentification Bearer stricte. 
+    Rejette avec une erreur 401 si le jeton est manquant, invalide ou si la session est révoquée[cite: 2].
     """
 
     def authenticate(self, request, token: str):
         try:
             payload = decode_access(token)
         except Exception:
-            # Token is malformed, expired, or invalid signature -> Ninja returns 401
+            # Jeton malformé, expiré ou signature invalide (Ninja renvoie 401)[cite: 2]
             return None
 
         session_id = payload.get("session_id")
         if not session_id:
-            # Token is valid but doesn't contain a session_id (should not happen)
+            # Cas théoriquement impossible avec des jetons valides[cite: 2]
             return None
 
-        # Check cache/DB if the session is still active and not revoked
+        # Vérifie en cache/DB si la session est toujours active[cite: 2]
         session = session_lifecycle.resolve_active_session(session_id)
         if session is None:
-            # Session revoked, expired, or user inactive -> Ninja returns 401
             return None
 
-        # Attach the session row to the request for downstream use (e.g., touch activity)
+        # Attache la session à la requête pour un usage ultérieur (ex: mise à jour de l'activité)[cite: 2]
         request.session_row = session
         return session.user

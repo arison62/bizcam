@@ -1,5 +1,6 @@
+# apps/core/models/__init__.py
 """
-apps/core/models.py — Abstract base models.
+Modèles de base abstraits pour l'ensemble du projet BizCam.
 """
 
 import uuid
@@ -8,7 +9,7 @@ from django.db import models
 
 
 class BizcamBaseModel(models.Model):
-    """UUID PK + created_at (indexed) + updated_at."""
+    """Modèle standard : UUID PK, created_at indexé, et updated_at."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True, db_index=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -18,7 +19,7 @@ class BizcamBaseModel(models.Model):
 
 
 class BizcamIdModel(models.Model):
-    """UUID PK only — for global catalogs without timestamps (e.g. Permission)."""
+    """Modèle sans horodatage : UUID PK uniquement (utile pour les référentiels)."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
 
     class Meta:
@@ -26,7 +27,7 @@ class BizcamIdModel(models.Model):
 
 
 class BizcamCreatedModel(models.Model):
-    """UUID PK + created_at only — for immutable-after-create rows (Device, MFA…)."""
+    """Modèle d'historisation : UUID PK et created_at uniquement (objets immuables)."""
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     created_at = models.DateTimeField(auto_now_add=True)
 

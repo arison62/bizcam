@@ -1,40 +1,38 @@
+# apps/core/api/schemas.py
 """
-apps/core/api/schemas.py — Harmonized API response envelopes.
-
-These are transport-level envelopes, distinct from `BaseDTO` (which handles
-domain-model conversion). They never inherit from `BaseDTO`: the `from_model`
-helpers would not make sense here.
-
-Every endpoint returns a `StandardResponse[T]`, a `PaginatedResponse[T]`,
-or an `ErrorResponse` (produced exclusively by exception handlers).
+Schémas Pydantic définissant les enveloppes de réponse API (transport HTTP).
+Chaque endpoint retourne un StandardResponse, PaginatedResponse ou ErrorResponse.
 """
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from typing import Generic, List, Optional, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
 
 class MetaSchema(BaseModel):
-    """Response metadata for tracing and debugging."""
+    """Métadonnées de réponse pour le traçage et le débogage."""
     model_config = ConfigDict(frozen=True)
 
     timestamp: datetime = Field(
         default_factory=lambda: datetime.now(timezone.utc),
-        description="Exact time the response was produced.",
+        description="Heure exacte de la production de la réponse.",
     )
     request_id: Optional[str] = Field(
         None,
-        description="Correlation id for log tracing (from CorrelationIdMiddleware).",
+        description="ID de corrélation pour la traçabilité des logs.",
     )
 
 
 class PaginationSchema(BaseModel):
+    """Métadonnées de pagination."""
     model_config = ConfigDict(frozen=True)
 
     current_page: int
@@ -45,24 +43,25 @@ class PaginationSchema(BaseModel):
 
 
 class ErrorDetail(BaseModel):
-    """Field-level error detail (typically from validation)."""
+    """Détail d'une erreur au niveau d'un champ (généralement issu d'une validation)."""
     model_config = ConfigDict(frozen=True)
 
-    field: Optional[str] = Field(None, description="Field that failed validation.")
-    issue: str = Field(..., description="Human-readable error message.")
+    field: Optional[str] = Field(None, description="Champ concerné par l'erreur.")
+    issue: str = Field(..., description="Message d'erreur lisible.")
 
 
 class ErrorPayload(BaseModel):
+    """Corps structuré d'une erreur."""
     model_config = ConfigDict(frozen=True)
 
-    type: str = Field(..., description="Error type (e.g., ValidationError, NotFound).")
+    type: str = Field(..., description="Type de l'erreur (ex: ValidationError, NotFound).")
     details: Optional[List[ErrorDetail]] = Field(
-        None, description="Validation details, when applicable."
+        None, description="Détails de validation, si applicable."
     )
 
 
 class StandardResponse(BaseModel, Generic[T]):
-    """Envelope for a single-resource successful response."""
+    """Enveloppe pour la réponse réussie d'une ressource unique."""
     model_config = ConfigDict(frozen=True)
 
     success: bool = True
@@ -73,10 +72,7 @@ class StandardResponse(BaseModel, Generic[T]):
 
 
 class PaginatedResponse(BaseModel, Generic[T]):
-    """Envelope for a paginated collection response.
-
-    `data` holds the items (not `items`), per project convention.
-    """
+    """Enveloppe pour la réponse réussie d'une collection paginée."""
     model_config = ConfigDict(frozen=True)
 
     success: bool = True
@@ -88,7 +84,7 @@ class PaginatedResponse(BaseModel, Generic[T]):
 
 
 class ErrorResponse(BaseModel):
-    """Envelope for ALL error responses."""
+    """Enveloppe standard pour toutes les réponses d'erreur."""
     model_config = ConfigDict(frozen=True)
 
     success: bool = False

@@ -1,20 +1,18 @@
+# apps/iam/managers.py
 """
-apps/iam/managers.py — UserManager.
-
-Responsibilities:
-- Guarantee a User cannot be persisted without email or phone.
-- Provide create_user / create_superuser for Django's `createsuperuser` command.
-
-Business logic (invitations, Membership creation, event emission) lives in
-`apps.iam.services`, never here.
+Manager personnalisé pour le modèle User.
+Garantit l'intégrité des données (email ou téléphone requis) lors de la création d'utilisateurs.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
 
 from django.contrib.auth.base_user import BaseUserManager
 from django.contrib.auth.hashers import make_password
+
+logger = logging.getLogger(__name__)
 
 
 class UserManager(BaseUserManager):
@@ -29,7 +27,7 @@ class UserManager(BaseUserManager):
         **extra_fields: Any,
     ):
         if not email and not phone:
-            raise ValueError("A User must have at least an email or a phone.")
+            raise ValueError("Un utilisateur doit posséder au moins un email ou un téléphone.")
 
         if email:
             email = self.normalize_email(email)
@@ -46,7 +44,7 @@ class UserManager(BaseUserManager):
         password: Optional[str] = None,
         **extra_fields: Any,
     ):
-        """Standard application-level creation — email OR phone is enough."""
+        """Crée un utilisateur standard."""
         extra_fields.setdefault("is_active", True)
         extra_fields.setdefault("is_superuser", False)
         return self._create_user(email=email, phone=phone, password=password, **extra_fields)
@@ -57,13 +55,9 @@ class UserManager(BaseUserManager):
         password: Optional[str] = None,
         **extra_fields: Any,
     ):
-        """Called by `manage.py createsuperuser` (USERNAME_FIELD='email').
-
-        A BizCam superuser is a platform-level account: it bypasses RBAC
-        (see `User.has_perm`) and requires no Membership.
-        """
+        """Crée un superutilisateur (utilisé par la commande createsuperuser)."""
         if not email:
-            raise ValueError("createsuperuser requires an email (USERNAME_FIELD='email').")
+            raise ValueError("La création d'un superutilisateur nécessite un email.")
 
         extra_fields.setdefault("is_active", True)
         extra_fields["is_superuser"] = True

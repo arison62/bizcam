@@ -1,8 +1,8 @@
 """
-apps/iam/auth/session_lifecycle.py — Session creation, validation, revocation.
+Gestion du cycle de vie des sessions (création, validation, révocation)[cite: 6].
 
-`resolve_active_session()` is the single entry point used by BOTH auth
-channels (JWT via `JWTAuth`, cookie via `IAMSessionRevocationMiddleware`).
+`resolve_active_session()` est le point d'entrée unique utilisé par tous 
+les canaux d'authentification pour vérifier l'état d'une session[cite: 6].
 """
 
 from __future__ import annotations
@@ -27,7 +27,6 @@ def create_session(
     device: Device | None,
     session_id: uuid.UUID | None = None,
 ) -> Session:
-    # Utilisation de la configuration globale (timedelta)
     refresh_lifetime: timedelta = settings.NINJA_JWT['REFRESH_TOKEN_LIFETIME']
     
     fields = dict(
@@ -67,7 +66,6 @@ def is_session_active(session: Session | None) -> bool:
 
 
 def touch_activity(session: Session, *, threshold_seconds: int | None = None) -> None:
-    # Lecture du seuil depuis les settings, avec fallback de sécurité
     if threshold_seconds is None:
         threshold_seconds = getattr(settings, 'SESSION_ACTIVITY_TOUCH_THRESHOLD', 300)
 
@@ -78,7 +76,6 @@ def touch_activity(session: Session, *, threshold_seconds: int | None = None) ->
 
 
 def resolve_active_session(session_id, *, touch: bool = True):
-    """Return None or an object exposing `.id` and `.user`."""
     if not session_id:
         return None
 

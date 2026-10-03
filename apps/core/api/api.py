@@ -1,8 +1,8 @@
+# apps/core/api/api.py
 """
-apps/core/api/api.py — NinjaAPI with harmonized responses.
-
-Each exception class has a dedicated handler. The fallback catches only
-truly unexpected errors.
+Configuration globale de l'API Django Ninja.
+Gère le point d'entrée principal et la capture centralisée des exceptions
+pour garantir des réponses d'erreur uniformes.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ logger = logging.getLogger(__name__)
 api = NinjaAPI(
     title="BizCam API",
     version="1.0.0",
-    description="BizCam — modular business platform API.",
+    description="BizCam — Plateforme modulaire de gestion SaaS.",
     docs_url="/docs" if settings.DEBUG else None,
     openapi_url="/openapi.json" if settings.DEBUG else None,
     default_router=BizcamAPIBaseRouter()
@@ -43,7 +43,7 @@ api = NinjaAPI(
 
 
 # -----------------------------------------------------------------------------
-# Helpers
+# Utilitaires internes
 # -----------------------------------------------------------------------------
 
 def _meta() -> MetaSchema:
@@ -56,6 +56,7 @@ def _error(
     message: str,
     details: list[ErrorDetail] | None = None,
 ) -> ErrorResponse:
+    """Construit une enveloppe d'erreur standardisée."""
     return ErrorResponse(
         status_code=status,
         message=message,
@@ -65,11 +66,12 @@ def _error(
 
 
 # -----------------------------------------------------------------------------
-# Business errors
+# Exceptions Métier
 # -----------------------------------------------------------------------------
 
 @api.exception_handler(BusinessError)
 def handle_business_error(request, exc: BusinessError):
+    """Intercepte les erreurs métier agnostiques et les convertit en erreurs HTTP."""
     details = None
     if exc.details:
         details = [
@@ -84,7 +86,7 @@ def handle_business_error(request, exc: BusinessError):
 
 
 # -----------------------------------------------------------------------------
-# Ninja built-ins
+# Exceptions Django Ninja
 # -----------------------------------------------------------------------------
 
 @api.exception_handler(NinjaValidationError)
@@ -92,13 +94,13 @@ def handle_validation_error(request, exc: NinjaValidationError):
     details = [
         ErrorDetail(
             field=".".join(str(p) for p in err.get("loc", ())) or None,
-            issue=err.get("msg", "Invalid value."),
+            issue=err.get("msg", "Valeur invalide."),
         )
         for err in exc.errors
     ]
     return api.create_response(
         request,
-        _error(422, "ValidationError", "Invalid request payload.", details),
+        _error(422, "ValidationError", "Payload de requête invalide.", details),
         status=422,
     )
 
@@ -107,7 +109,7 @@ def handle_validation_error(request, exc: NinjaValidationError):
 def handle_authentication_error(request, exc: AuthenticationError):
     return api.create_response(
         request,
-        _error(401, "AuthenticationError", str(exc) or "Authentication required."),
+        _error(401, "AuthenticationError", str(exc) or "Authentification requise."),
         status=401,
     )
 
@@ -116,7 +118,7 @@ def handle_authentication_error(request, exc: AuthenticationError):
 def handle_authorization_error(request, exc: AuthorizationError):
     return api.create_response(
         request,
-        _error(403, "AuthorizationError", str(exc) or "Permission denied."),
+        _error(403, "AuthorizationError", str(exc) or "Accès refusé."),
         status=403,
     )
 
@@ -125,7 +127,7 @@ def handle_authorization_error(request, exc: AuthorizationError):
 def handle_not_found(request, exc: Http404):
     return api.create_response(
         request,
-        _error(404, "NotFound", "Resource not found."),
+        _error(404, "NotFound", "Ressource introuvable."),
         status=404,
     )
 
@@ -140,17 +142,18 @@ def handle_http_error(request, exc: HttpError):
 
 
 # -----------------------------------------------------------------------------
-# Fallback
+# Fallback (Erreurs inattendues)
 # -----------------------------------------------------------------------------
 
 @api.exception_handler(Exception)
 def handle_unexpected_error(request, exc: Exception):
+    """Capture les erreurs fatales 500 et sécurise le retour selon l'environnement."""
     logger.exception(
-        "Unhandled exception on %s (correlation_id=%s)",
+        "Exception non gérée sur %s (correlation_id=%s)",
         request.path,
         get_current_correlation_id(),
     )
-    message = str(exc) if settings.DEBUG else "Internal server error."
+    message = str(exc) if settings.DEBUG else "Erreur interne du serveur."
     return api.create_response(
         request,
         _error(500, "InternalError", message),

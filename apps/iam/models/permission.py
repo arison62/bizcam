@@ -1,18 +1,19 @@
-"""Atomic capability. Global catalog, no tenant scoping, no timestamps."""
+# apps/iam/models/permission.py
+"""Modèle définissant les permissions atomiques du système."""
 
 from __future__ import annotations
+
+import logging
 
 from django.db import models
 
 from apps.core.models import BizcamIdModel
 
+logger = logging.getLogger(__name__)
+
 
 class Permission(BizcamIdModel):
-    """Atomic capability, `domain.resource.action`. No wildcards.
-
-    - `platform_only=True`: only `User.is_superuser` can exercise it.
-    - `is_active=False`: deny-by-default, even if a Role still references it.
-    """
+    """Capacité atomique (ex: domain.resource.action). Aucun tenant spécifique."""
 
     code = models.CharField(max_length=150, unique=True)
     resource = models.CharField(max_length=100)
@@ -23,6 +24,7 @@ class Permission(BizcamIdModel):
 
     class Meta:
         db_table = "permissions"
+        app_label = "iam"
         ordering = ["code"]
         indexes = [models.Index(fields=["is_active"], name="idx_permissions_active")]
 

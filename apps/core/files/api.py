@@ -1,61 +1,37 @@
+# apps/core/files/api.py
 """
-apps/core/files/api.py — Django Ninja router for file endpoints.
-
-Handles upload, download, rendition, and deletion.
-- All endpoints use `django_auth`.
-- Exceptions from `apps.core.files.exceptions` are converted to `HttpError`
-  with appropriate status codes (see `_STATUS_BY_EXCEPTION`).
-- Public file content redirects to the storage URL; private content is streamed
-  through the server (for local filesystem backends with `URL_MODE="proxy"`).
-
-Integration:
-    from apps.core.files.api import router as files_router
-    api.add_router("/files/", files_router)
+Routeur API (Django Ninja) pour le domaine des fichiers.
+Gère l'upload, la récupération, les déclinaisons (renditions) et la suppression.
 """
 
+import logging
 import uuid
 
 from django.http import HttpResponseRedirect
-from ninja import File as NinjaFile, Router, Schema, UploadedFile
+from ninja import File, Form, Router, Schema
+from ninja.files import UploadedFile
 from ninja.errors import HttpError
 from ninja.security import django_auth
 
-from apps.core.files.exceptions import (
-    AntivirusUnavailableError,
-    FileError,
-    FileProfileNotFoundError,
-    FileRecordNotFoundError,
-    FileStorageNotFoundError,
-    FileTooLargeError,
-    FileValidationError,
-    UnsupportedMimeTypeError,
-    VirusDetectedError,
-)
-from apps.core.files.facade import files
+from apps.core.context import get_current_organization_id, get_current_user_id
+from apps.core.files.exceptions import FileError
+from apps.core.files.services import file_service
+
+logger = logging.getLogger(__name__)
 
 router = Router(tags=["files"])
 
-_STATUS_BY_EXCEPTION = {
-    FileRecordNotFoundError: 404,
-    FileProfileNotFoundError: 400,
-    FileStorageNotFoundError: 500,
-    FileTooLargeError: 413,
-    UnsupportedMimeTypeError: 415,
-    FileValidationError: 400,
-    VirusDetectedError: 422,
-    AntivirusUnavailableError: 503,
-}
-
 
 def _raise_http(exc: FileError):
-    status = _STATUS_BY_EXCEPTION.get(type(exc), 400)
-    raise HttpError(status, str(exc))
+    """Convertit une exception métier en erreur HTTP en utilisant son attribut http_status."""
+    raise HttpError(exc.http_status, str(exc))
 
 
-def _organization_id(request) -> uuid.UUID:
-    org_id = getattr(request, "organization_id", None)
+def _get_org_id() -> uuid.UUID:
+    """Récupère l'ID de l'organisation depuis le contexte d'exécution transversal."""
+    org_id = get_current_organization_id()
     if not org_id:
-        raise HttpError(400, "Organization context missing on request.")
+        raise HttpError(400, "Contexte d'organisation manquant sur la requête.")
     return org_id
 
 
@@ -68,21 +44,26 @@ class FileOut(Schema):
 
 
 @router.post("/upload", auth=django_auth, response=FileOut)
-def upload(request, file: UploadedFile = NinjaFile(...), profile: str = "default"):
+def upload(
+    request, 
+    file: File[UploadedFile], 
+    profile: str = Form("default")
+):
+    """Upload un fichier en multipart/form-data."""
     try:
-        asset = files.upload(
-            file_obj=file.file,
+        asset = file_service.upload(
+            file_obj=file,
             name=file.name,
             profile=profile,
-            organization_id=_organization_id(request),
-            actor_id=getattr(request.user, "id", None),
+            organization_id=_get_org_id(),
+            actor_id=get_current_user_id(),
         )
         return {
             "id": asset.id,
             "name": asset.name,
             "mime_type": asset.mime_type,
             "size": asset.size,
-            "url": files.url(asset),
+            "url": file_service.url(asset),
         }
     except FileError as exc:
         _raise_http(exc)
@@ -91,20 +72,20 @@ def upload(request, file: UploadedFile = NinjaFile(...), profile: str = "default
 @router.get("/{file_id}/url", auth=django_auth)
 def file_url(request, file_id: uuid.UUID):
     try:
-        asset = files.get(file_id, _organization_id(request))
-        return {"id": str(asset.id), "url": files.url(asset)}
+        asset = file_service.get(file_id, _get_org_id())
+        return {"id": str(asset.id), "url": file_service.url(asset)}
     except FileError as exc:
         _raise_http(exc)
 
 
 @router.get("/{file_id}/content", auth=django_auth)
 def content(request, file_id: uuid.UUID):
-    """Public files redirect to the storage URL; private ones are streamed."""
+    """Redirige vers l'URL de stockage (public), ou sert le flux de données (privé)."""
     try:
-        asset = files.get(file_id, _organization_id(request))
+        asset = file_service.get(file_id, _get_org_id())
         if asset.is_public:
-            return HttpResponseRedirect(files.url(asset))
-        return files.open_response(asset)
+            return HttpResponseRedirect(file_service.url(asset))
+        return file_service.open_response(asset)
     except FileError as exc:
         _raise_http(exc)
 
@@ -112,8 +93,8 @@ def content(request, file_id: uuid.UUID):
 @router.get("/{file_id}/rendition/{spec}", auth=django_auth)
 def rendition(request, file_id: uuid.UUID, spec: str):
     try:
-        asset = files.get(file_id, _organization_id(request))
-        return {"url": files.rendition_url(asset, spec)}
+        asset = file_service.get(file_id, _get_org_id())
+        return {"url": file_service.rendition_url(asset, spec)}
     except FileError as exc:
         _raise_http(exc)
 
@@ -121,8 +102,8 @@ def rendition(request, file_id: uuid.UUID, spec: str):
 @router.delete("/{file_id}", auth=django_auth)
 def delete(request, file_id: uuid.UUID, hard: bool = False):
     try:
-        asset = files.get(file_id, _organization_id(request))
-        files.delete(asset, hard=hard)
+        asset = file_service.get(file_id, _get_org_id())
+        file_service.delete(asset, hard=hard)
         return {"success": True}
     except FileError as exc:
         _raise_http(exc)

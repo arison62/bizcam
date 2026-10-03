@@ -1,13 +1,9 @@
+# apps/core/context.py
 """
-apps/core/context.py — Execution context shared across layers.
+Contexte d'exécution partagé (ContextVars).
+Transporte les données transverses (sécurité, audit, logs) : organization_id, user_id, correlation_id.
 
-ContextVars carry transversal data (security, audit, logs):
-- organization_id: tenant isolation boundary.
-- user_id: audit trail.
-- correlation_id: end-to-end trace.
-
-RULE: ContextVar = transversal data only. Never for business dependencies
-(Services, Repositories) — those are injected explicitly.
+RÈGLE : Réservé aux données transverses. Ne jamais utiliser pour injecter des dépendances métier.
 """
 
 from __future__ import annotations
@@ -23,11 +19,8 @@ from pydantic import BaseModel, ConfigDict
 logger = logging.getLogger(__name__)
 
 
-# -----------------------------------------------------------------------------
-# Sentinel — distinguishes "leave unchanged" from "set to None"
-# -----------------------------------------------------------------------------
-
 class _Unset:
+    """Sentinelle permettant de distinguer 'ne pas modifier' de 'définir à None'."""
     __slots__ = ()
 
     def __repr__(self) -> str:
@@ -37,10 +30,7 @@ class _Unset:
 UNSET: Final = _Unset()
 
 
-# -----------------------------------------------------------------------------
-# ContextVars (private — access via getters/setters)
-# -----------------------------------------------------------------------------
-
+# Variables de contexte (privées — accès via getters/setters)
 _organization_id: contextvars.ContextVar[Optional[uuid.UUID]] = contextvars.ContextVar(
     "organization_id", default=None
 )
@@ -52,17 +42,11 @@ _correlation_id: contextvars.ContextVar[Optional[uuid.UUID]] = contextvars.Conte
 )
 
 
-# -----------------------------------------------------------------------------
-# Snapshot (Pydantic, immutable)
-# -----------------------------------------------------------------------------
-
 class RequestContext(BaseModel):
-    """Immutable snapshot of the execution context.
-
-    Useful for:
-    - Passing context explicitly to a Huey task (avoids implicit magic).
-    - Unit tests that inject context without middlewares.
-    - Structured logging.
+    """
+    Capture immuable du contexte d'exécution.
+    Utile pour transmettre explicitement le contexte à une tâche asynchrone (Huey)
+    ou pour des tests unitaires sans middleware.
     """
     model_config = ConfigDict(frozen=True)
 
@@ -76,13 +60,7 @@ class RequestContext(BaseModel):
         ))
 
 
-# -----------------------------------------------------------------------------
-# Public getters / setters
-# -----------------------------------------------------------------------------
-
-def set_current_organization_id(
-    organization_id: Optional[uuid.UUID],
-) -> contextvars.Token:
+def set_current_organization_id(organization_id: Optional[uuid.UUID]) -> contextvars.Token:
     return _organization_id.set(organization_id)
 
 
@@ -103,23 +81,17 @@ def set_current_correlation_id(correlation_id: Optional[uuid.UUID]) -> contextva
 
 
 def get_current_correlation_id() -> uuid.UUID:
-    """Return the current correlation_id.
-
-    In production it's always set by `CorrelationIdMiddleware`. The fallback
-    exists for tests, CLI scripts, and ad-hoc Huey tasks — logged at DEBUG to
-    avoid noise from those expected contexts.
+    """
+    Retourne le correlation_id courant.
+    Génère un fallback silencieux si appelé hors d'un cycle de requête (ex: scripts CLI).
     """
     current = _correlation_id.get()
     if current is None:
         current = uuid.uuid4()
         _correlation_id.set(current)
-        logger.debug("No correlation_id in context — fallback generated: %s", current)
+        logger.debug("Aucun correlation_id dans le contexte — génération d'un fallback : %s", current)
     return current
 
-
-# -----------------------------------------------------------------------------
-# Main context manager
-# -----------------------------------------------------------------------------
 
 @contextmanager
 def request_context(
@@ -127,11 +99,9 @@ def request_context(
     user_id: Optional[uuid.UUID] | _Unset = UNSET,
     correlation_id: Optional[uuid.UUID] | _Unset = UNSET,
 ) -> Generator[RequestContext, None, None]:
-    """Safe context manager for an HTTP request or a Huey task.
-
-    Only variables EXPLICITLY passed are modified; `UNSET` leaves a variable
-    untouched. This allows nested middlewares to compose without clobbering
-    each other.
+    """
+    Gestionnaire de contexte sécurisé pour une requête HTTP ou une tâche Huey.
+    Seules les variables explicitement fournies sont modifiées.
     """
     tokens: list[tuple[contextvars.ContextVar, contextvars.Token]] = []
 
@@ -158,16 +128,8 @@ def request_context(
             var.reset(token)
 
 
-# -----------------------------------------------------------------------------
-# Capture / restore (Huey, Celery, threads)
-# -----------------------------------------------------------------------------
-
 def capture_request_context() -> RequestContext:
-    """Capture the current context for explicit transmission to an async task.
-
-    Avoids implicit `copy_context()` which can carry parasitic state across
-    requests.
-    """
+    """Capture le contexte courant pour transmission explicite (ex: tâches asynchrones)."""
     return RequestContext(
         organization_id=get_current_organization_id(),
         user_id=get_current_user_id(),
@@ -177,13 +139,8 @@ def capture_request_context() -> RequestContext:
 
 @contextmanager
 def restore_request_context(ctx: RequestContext) -> Generator[None, None, None]:
-    """Restore a captured context inside a Huey/Celery task.
-
-    Usage:
-        @huey.task()
-        def my_task(ctx_snapshot: RequestContext):
-            with restore_request_context(ctx_snapshot):
-                service.execute()
+    """
+    Restaure un contexte capturé. Idéal pour l'intérieur d'une tâche Huey/Celery.
     """
     with request_context(
         organization_id=ctx.organization_id,

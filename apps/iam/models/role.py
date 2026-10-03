@@ -1,8 +1,9 @@
-"""
-Role and its explicit junction to Permission.
-"""
+# apps/iam/models/role.py
+"""Modèle de rôle et de sa liaison aux permissions."""
 
 from __future__ import annotations
+
+import logging
 
 from django.db import models
 
@@ -11,17 +12,11 @@ from apps.iam.models.organization import Organization
 from apps.iam.models.permission import Permission
 from apps.iam.models.user import User
 
+logger = logging.getLogger(__name__)
+
 
 class Role(BizcamBaseModel):
-    """Explicit set of permissions.
-
-    - System role (`organization_id IS NULL`, `is_system=True`): BizCam-defined
-      (OWNER, ADMIN, MANAGER, ACCOUNTANT, CASHIER…), shared across tenants.
-    - Custom role (`organization_id` = a tenant root): usable only within it.
-
-    `rank` bounds delegation: an actor can never assign a role of higher or
-    equal rank than their own on the considered scope.
-    """
+    """Ensemble explicite de permissions (Système ou Custom par tenant)."""
 
     organization = models.ForeignKey(
         Organization,
@@ -40,13 +35,13 @@ class Role(BizcamBaseModel):
         User, null=True, blank=True, on_delete=models.SET_NULL,
         related_name="+", db_column="created_by",
     )
-
     permissions = models.ManyToManyField(
         Permission, related_name="roles", through="RolePermission", blank=True
     )
 
     class Meta:
         db_table = "roles"
+        app_label = "iam"
         constraints = [
             models.UniqueConstraint(
                 fields=["organization", "name"], name="uq_roles_organization_name"
@@ -66,8 +61,7 @@ class Role(BizcamBaseModel):
 
 
 class RolePermission(models.Model):
-    """Explicit junction Role ↔ Permission. Composite PK `(role_id, permission_id)`,
-    matching the SQL schema (no surrogate `id`)."""
+    """Table de jonction stricte entre Role et Permission avec clé primaire composite."""
 
     pk = models.CompositePrimaryKey("role_id", "permission_id")
     role = models.ForeignKey(Role, on_delete=models.CASCADE, db_column="role_id")
@@ -75,6 +69,7 @@ class RolePermission(models.Model):
 
     class Meta:
         db_table = "role_permissions"
+        app_label = "iam"
 
     def __str__(self) -> str:
         return f"{self.role_id} -> {self.permission_id}"

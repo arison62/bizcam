@@ -1,8 +1,9 @@
+# apps/core/events/outbox.py
 """
-apps/core/events/outbox.py
-Write an event to the outbox with atomic sequence number and on-commit relay dispatch.
-Must be called inside an existing transaction.atomic() block.
+Écriture dans l'Outbox.
+L'écriture doit s'effectuer obligatoirement au sein d'un bloc transaction.atomic() existant.
 """
+
 from __future__ import annotations
 
 import logging
@@ -15,7 +16,7 @@ from django.utils import timezone
 from apps.core.events.models import OutboxMessage
 from apps.core.events.tasks import relay_outbox_batch
 
-logger = logging.getLogger("app.events.outbox")
+logger = logging.getLogger(__name__)
 
 
 def write_event(
@@ -29,15 +30,19 @@ def write_event(
     criticality: str = OutboxMessage.Criticality.STANDARD,
     dispatch_hint: str = OutboxMessage.DispatchHint.IMMEDIATE,
 ) -> OutboxMessage:
+    """Écrit le message d'événement dans la table Outbox et planifie son relais si nécessaire."""
+    
     assert transaction.get_connection().in_atomic_block, (
-        "write_event() must be called inside an existing transaction.atomic() block."
+        "write_event() doit être appelé dans un bloc transaction.atomic() existant."
     )
+    
     last_seq = (
         OutboxMessage.objects.filter(
             aggregate_type=aggregate_type, aggregate_id=aggregate_id
         ).aggregate(Max("sequence_number"))["sequence_number__max"]
         or 0
     )
+    
     msg = OutboxMessage.objects.create(
         organization_id=organization_id,
         aggregate_type=aggregate_type,
@@ -58,12 +63,12 @@ def write_event(
 
 
 def _dispatch_relay(msg: OutboxMessage) -> None:
-    """Called after commit. Failures are logged; periodic fallback will catch."""
+    """Déclenche la tâche Huey immédiatement après le commit DB."""
     try:
         relay_outbox_batch()
     except Exception:
         logger.warning(
-            "Relay dispatch failed for message %s (%s) — fallback will pick it up.",
+            "Échec du déclenchement immédiat du relais pour %s (%s). Le poll périodique prendra le relais.",
             msg.id,
             msg.event_type,
             exc_info=True,

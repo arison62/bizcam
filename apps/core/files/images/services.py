@@ -1,15 +1,10 @@
+# apps/core/files/images/services.py
 """
-apps/core/files/images/services.py — Image processing and rendition generation.
-
-SVG is explicitly excluded from SUPPORTED_IMAGES (risk of XSS/XXE).
-
-Rendition modes:
-- width-{W}: resize keeping ratio, width fixed.
-- fit-{W}x{H}: resize keeping ratio, fits inside the box.
-- fill-{W}x{H}: crop and resize to exact dimensions.
+Service de traitement d'images et génération de déclinaisons (renditions).
 """
 
 import io
+import logging
 from typing import BinaryIO
 
 from django.core.files.base import ContentFile
@@ -17,13 +12,17 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 from apps.core.files.exceptions import FileValidationError
 
+logger = logging.getLogger(__name__)
+
 SUPPORTED_IMAGES = frozenset({"image/jpeg", "image/png", "image/webp", "image/gif"})
 MAX_RENDITION_DIMENSION = 4000
 
 
 def read_dimensions(file_obj: BinaryIO) -> tuple[int, int]:
-    """Extract width/height from an image file. Raises FileValidationError
-    if the content is not a valid image."""
+    """
+    Extrait la largeur et la hauteur d'une image.
+    Lève FileValidationError si le fichier n'est pas une image valide ou est trop lourd.
+    """
     file_obj.seek(0)
     try:
         with Image.open(file_obj) as image:
@@ -35,6 +34,7 @@ def read_dimensions(file_obj: BinaryIO) -> tuple[int, int]:
 
 
 def validate_image(mime_type: str) -> None:
+    """Valide que le type MIME appartient à la liste des formats supportés."""
     if mime_type not in SUPPORTED_IMAGES:
         raise FileValidationError(
             f"Format d'image non pris en charge : {mime_type} "
@@ -50,22 +50,20 @@ def make_rendition(
     height: int | None = None,
 ) -> tuple[ContentFile, str]:
     """
-    Generate a rendition (thumbnail/derivative).
-
-    Returns (ContentFile, extension). The extension should be used as the file
-    suffix when saving the rendition.
+    Génère une déclinaison (rendition) de l'image source.
+    Modes supportés : 'width' (largeur fixe, ratio conservé), 'fit' (inscrit dans la boîte), 'fill' (recadre et remplit).
+    Retourne un tuple (ContentFile, extension).
     """
-    # Validate parameters
     if mode in ("fit", "fill") and height is None:
         raise FileValidationError(f"Le mode « {mode} » nécessite une hauteur (ex: {mode}-200x200).")
     if width <= 0 or (height is not None and height <= 0):
         raise FileValidationError("Les dimensions de la rendition doivent être positives.")
     if width > MAX_RENDITION_DIMENSION or (height and height > MAX_RENDITION_DIMENSION):
-        raise FileValidationError(f"Dimensions de rendition trop grandes (max {MAX_RENDITION_DIMENSION}px).")
+        raise FileValidationError(f"Dimensions trop grandes (max {MAX_RENDITION_DIMENSION}px).")
 
     file_obj.seek(0)
     with Image.open(file_obj) as source:
-        # Apply EXIF orientation
+        # Applique l'orientation EXIF
         source = ImageOps.exif_transpose(source)
 
         if mode == "width":
@@ -96,7 +94,6 @@ def make_rendition(
         else:
             raise FileValidationError(f"Mode de rendition inconnu : {mode}")
 
-        # Choose output format: JPEG for JPEG input, PNG for everything else
         save_format = "JPEG" if mime_type == "image/jpeg" else "PNG"
         extension = "jpg" if save_format == "JPEG" else "png"
 

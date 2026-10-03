@@ -1,10 +1,15 @@
+# apps/core/events/admin.py
 """
-apps/core/events/admin.py
-Read-only admin for outbox tables. Manual editing would break ordering.
+Configuration de l'administration Django pour l'Outbox.
+Interface en lecture seule stricte : l'édition manuelle corromprait l'ordonnancement.
 """
+
+import logging
 from django.contrib import admin
 
 from apps.core.events.models import OutboxMessage, ProcessedMessage
+
+logger = logging.getLogger(__name__)
 
 
 class ReadOnlyModelAdmin(admin.ModelAdmin):

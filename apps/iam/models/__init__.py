@@ -1,7 +1,7 @@
+# apps/iam/models/__init__.py
 """
-apps/iam/models — IAM domain models.
-
-Exports all models for Django's app loading and migrations.
+Point d'entrée des modèles du domaine IAM.
+Expose tous les modèles pour la détection et les migrations Django.
 """
 
 from apps.iam.models.user import User

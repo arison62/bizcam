@@ -1,11 +1,10 @@
 """
-apps/iam/auth/session_cache.py — Cache-aside layer in front of `sessions`.
+Couche de cache (cache-aside) pour les sessions[cite: 5].
 
-Consistency model:
-- Positive entries live at most `min(POSITIVE_TTL, time-to-expiry)`.
-- A `:revoked` marker survives the race where a concurrent DB read would
-  otherwise re-cache a session that was just revoked.
-- `invalidate()` / `invalidate_many()` write that marker synchronously.
+Règles de cohérence :
+- Les sessions valides sont mises en cache pour une durée maximale de `POSITIVE_TTL` ou de leur durée de vie restante[cite: 5].
+- Un marqueur `:revoked` est utilisé lors d'une invalidation pour bloquer les lectures 
+  simultanées en base qui tenteraient de remettre en cache une session fraîchement révoquée[cite: 5].
 """
 
 from __future__ import annotations
@@ -41,7 +40,7 @@ def _revoked_key(session_id) -> str:
 
 @dataclass(frozen=True, slots=True)
 class CachedUser:
-    """Read-only projection. NOT a Django model instance."""
+    """Projection en lecture seule (optimisation mémoire)[cite: 5]."""
     id: uuid.UUID
     email: str | None
     phone: str | None
@@ -58,7 +57,6 @@ class CachedSession:
 
 
 def get(session_id):
-    """MISS (no entry), None (cached negative), or CachedSession (cached positive)."""
     raw = cache.get(_key(session_id))
     if raw is None:
         return MISS
@@ -83,7 +81,7 @@ def get(session_id):
 
 def set_valid(session, *, ttl: int = POSITIVE_TTL) -> None:
     if cache.get(_revoked_key(session.id)) is not None:
-        return  # session was revoked while we were reading the DB
+        return  # La session a été révoquée pendant la lecture en base[cite: 5]
 
     remaining = (session.expires_at - timezone.now()).total_seconds()
     effective_ttl = min(ttl, int(remaining))

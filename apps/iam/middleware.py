@@ -1,27 +1,12 @@
+# apps/iam/middleware.py
 """
-apps/iam/middleware.py — IAM middlewares.
-
-Three concerns, in declaration order:
-
-1. `CorrelationIdMiddleware` (apps.core.middleware) runs first and sets
-   the correlation_id for the whole request.
-2. `IAMSessionRevocationMiddleware` — keeps the Django cookie session and
-   the IAM `Session` row in lockstep.
-3. `UserContextMiddleware` — exposes `current_user_id` to every layer
-   without threading `request` through signatures.
-4. `OrganizationContextMiddleware` — resolves the active Organization and
-   exposes it as `current_organization_id`.
-
-Ordering constraint:
-    CorrelationIdMiddleware
-    → AuthenticationMiddleware
-    → IAMSessionRevocationMiddleware
-    → UserContextMiddleware
-    → OrganizationContextMiddleware
+Middlewares du domaine IAM.
+Gèrent la synchronisation des sessions et l'injection du contexte d'exécution (utilisateur et organisation).
 """
 
 from __future__ import annotations
 
+import logging
 import uuid
 from typing import Optional
 
@@ -32,23 +17,20 @@ from apps.core.context import request_context
 from apps.iam.auth import session_lifecycle
 from apps.iam.models import Membership
 
-# -----------------------------------------------------------------------------
-# Session cookie ↔ IAM Session reconciliation
-# -----------------------------------------------------------------------------
+logger = logging.getLogger(__name__)
 
 SESSION_KEY = "iam_session_id"
+ACTIVE_ORG_SESSION_KEY = "active_organization_id"
 
+
+# -----------------------------------------------------------------------------
+# Réconciliation Session Django (Cookie) ↔ Session IAM (DB)
+# -----------------------------------------------------------------------------
 
 class IAMSessionRevocationMiddleware:
-    """Flush the Django cookie session when the IAM Session row is revoked.
-
-    The API channel enforces revocation at every request via `JWTAuth`. The
-    cookie channel (Inertia / admin) would otherwise stay valid until the
-    Django session expires. Both channels now converge on
-    `session_lifecycle.resolve_active_session`.
-
-    Sessions created outside `AuthService` (e.g. Django admin via
-    `ModelBackend`) have no `SESSION_KEY` entry and are left untouched.
+    """
+    Assure que la session par cookie (Inertia/Admin) est détruite
+    si la session en base de données IAM a été révoquée.
     """
 
     def __init__(self, get_response):
@@ -68,14 +50,11 @@ class IAMSessionRevocationMiddleware:
 
 
 # -----------------------------------------------------------------------------
-# User context
+# Contexte : Utilisateur Courant
 # -----------------------------------------------------------------------------
 
 class UserContextMiddleware:
-    """Set `current_user_id` for authenticated requests (web / cookie channel).
-
-    The API channel (JWT) does the same from `JWTAuth`.
-    """
+    """Injecte l'ID de l'utilisateur courant dans les variables de contexte (ContextVars)."""
 
     def __init__(self, get_response):
         self.get_response = get_response
@@ -89,23 +68,14 @@ class UserContextMiddleware:
 
 
 # -----------------------------------------------------------------------------
-# Organization context
+# Contexte : Organisation Courante
 # -----------------------------------------------------------------------------
 
-ACTIVE_ORG_SESSION_KEY = "active_organization_id"
-
-
 class OrganizationContextMiddleware:
-    """Resolve the active Organization and expose it via ContextVar.
-
-    Resolution order:
-    1. `request.session["active_organization_id"]` if the user already chose one.
-    2. First ACTIVE Membership of the user (default).
-
-    NEVER a security boundary: every endpoint must still call
-    `authorize(user, permission, target_organization)` with the Organization
-    actually targeted by the request. This middleware only provides a
-    navigation default for the web UI.
+    """
+    Résout l'organisation active pour la navigation Web UI et l'injecte dans le contexte.
+    Note : Ce n'est pas une barrière de sécurité ; les vérifications d'autorisation
+    doivent être faites par les services métier.
     """
 
     def __init__(self, get_response):
@@ -124,7 +94,7 @@ class OrganizationContextMiddleware:
             return self.get_response(request)
 
     def _resolve(self, request: HttpRequest, user) -> Optional[uuid.UUID]:
-        # 1. Explicit choice from a previous session
+        # 1. Choix explicite stocké en session (si existant et valide)
         stored = request.session.get(ACTIVE_ORG_SESSION_KEY)
         if stored:
             try:
@@ -139,7 +109,7 @@ class OrganizationContextMiddleware:
                 return org_id
             request.session.pop(ACTIVE_ORG_SESSION_KEY, None)
 
-        # 2. Default: first ACTIVE Membership
+        # 2. Par défaut : La première organisation dont l'utilisateur est membre actif
         membership = (
             Membership.objects
             .filter(user=user, status=Membership.Status.ACTIVE)

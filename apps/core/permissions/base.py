@@ -1,13 +1,7 @@
+# apps/core/permissions/base.py
 """
-apps/core/permissions/base.py — RBAC foundation.
-
-Declares the in-memory `Permission` descriptor and its `PermissionRegistry`.
-Only mechanism lives here; each domain declares its permissions in
-`<app>/permissions.py`.
-
-Note: `Permission` (this module, in-memory) is distinct from
-`apps.iam.models.Permission` (DB row). Import with an alias if both are
-needed: `Permission as PermissionDef`.
+Fondation du système RBAC en mémoire.
+Déclare le descripteur `Permission` et son registre `PermissionRegistry`.
 """
 
 from __future__ import annotations
@@ -15,13 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class Permission:
-    """Immutable capability descriptor. `code` follows `domain.resource.action`.
-
-    `platform_only=True`: the organizational authorization engine
-    (`apps.iam.services.authorization_service`) refuses this permission for
-    any role, regardless of rank — only `user.is_superuser` can exercise it.
+    """
+    Descripteur immuable d'une permission.
+    
+    `code` : format strict `domaine.ressource.action` (ex. `sales.orders.read`).
+    `platform_only` : si True, réservé aux super-utilisateurs, non assignable via RBAC tenant.
     """
 
     code: str
@@ -30,12 +24,24 @@ class Permission:
     description: str
     platform_only: bool = False
 
+    def __post_init__(self) -> None:
+        parts = self.code.split(".")
+        if len(parts) < 3:
+            raise ValueError(
+                f"Le code de permission {self.code!r} doit suivre le format 'domaine.ressource.action'."
+            )
+        
+        resource, action = parts[-2], parts[-1]
+        if (resource, action) != (self.resource, self.action):
+            raise ValueError(
+                f"Le code {self.code!r} ne correspond pas à "
+                f"resource={self.resource!r} / action={self.action!r}."
+            )
+
 
 class PermissionRegistry:
-    """Process-global registry populated at startup by `discover_all_permissions()`.
-
-    Class-level dict (not an injected instance) to avoid circular imports —
-    same pattern as `EventBus`.
+    """
+    Registre global des permissions peuplé au démarrage de Django.
     """
 
     _permissions: dict[str, Permission] = {}
@@ -44,7 +50,7 @@ class PermissionRegistry:
     def register(cls, *permissions: Permission) -> None:
         for perm in permissions:
             if perm.code in cls._permissions:
-                raise ValueError(f"Duplicate permission: {perm.code}")
+                raise ValueError(f"Permission dupliquée détectée : {perm.code}")
             cls._permissions[perm.code] = perm
 
     @classmethod
@@ -56,6 +62,10 @@ class PermissionRegistry:
         return cls._permissions.get(code)
 
     @classmethod
+    def exists(cls, code: str) -> bool:
+        return code in cls._permissions
+
+    @classmethod
     def _reset_for_tests(cls) -> None:
-        """Tests only. Does not reset `discovery._DISCOVERED`."""
+        """Réservé aux tests : vide le registre."""
         cls._permissions.clear()

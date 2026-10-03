@@ -1,29 +1,13 @@
+# apps/core/api/router.py
 """
-apps/core/api/router.py — Base router that injects uniform error responses
-into the OpenAPI documentation.
-
-Every operation that declares at least one success schema automatically gets
-`4XX` and `5XX` documented as `ErrorResponse` — matching the runtime behavior
-of the global exception handlers (see `apps/core/api/api.py`).
-
-Usage:
-
-    from apps.core.api.router import BizcamAPIBaseRouter
-
-    router = BizcamAPIBaseRouter()
-
-    @router.get("/items", response={200: ItemOut})
-    def list_items(request):
-        ...
-
-The endpoint above will be documented in Swagger with:
-- 200 : ItemOut
-- 4XX : ErrorResponse
-- 5XX : ErrorResponse
+Routeur de base personnalisé pour Django Ninja.
+Injecte automatiquement les schémas d'erreurs (4XX, 5XX) dans la documentation OpenAPI
+pour chaque point de terminaison déclarant une réponse de succès.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from ninja import Router
@@ -32,16 +16,14 @@ from ninja.responses import codes_4xx, codes_5xx
 
 from apps.core.api.schemas import ErrorResponse
 
+logger = logging.getLogger(__name__)
+
 
 class BizcamAPIBaseRouter(Router):
-    """Router that enforces BizCam's uniform error documentation.
-
-    - If `response` is a single schema class → converted to `{200: schema}`
-      plus `4XX`/`5XX` = `ErrorResponse`.
-    - If `response` is a dict → `4XX`/`5XX` are injected unless already
-      present (allowing endpoint-specific overrides).
-    - If `response` is `None` or unset → left untouched (endpoint opted out
-      of schema validation).
+    """
+    Routeur appliquant automatiquement la documentation des erreurs.
+    - Si la réponse est une classe simple, elle devient `{200: schema, 4XX: Error, 5XX: Error}`.
+    - Si c'est un dictionnaire, les 4XX/5XX sont complétés s'ils sont manquants.
     """
 
     def add_api_operation(
@@ -54,7 +36,7 @@ class BizcamAPIBaseRouter(Router):
         **kwargs: Any,
     ) -> None:
         if response is NOT_SET or response is None:
-            pass  # no schema declared — respect the choice
+            pass  # Aucun schéma déclaré : on respecte ce choix
 
         elif isinstance(response, dict):
             response.setdefault(codes_4xx, ErrorResponse)
@@ -66,8 +48,5 @@ class BizcamAPIBaseRouter(Router):
                 codes_4xx: ErrorResponse,
                 codes_5xx: ErrorResponse,
             }
-
-        # Tuples, lists, and other forms are passed through unchanged so
-        # Ninja's own normalization applies.
 
         super().add_api_operation(path, methods, view_func, response=response, **kwargs)

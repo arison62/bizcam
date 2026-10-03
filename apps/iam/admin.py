@@ -1,17 +1,12 @@
+# apps/iam/admin.py
 """
-apps/iam/admin.py — Interface d'administration du domaine IAM/Organization.
-
-`UserCreationForm`/`UserChangeForm` inchangés depuis la version précédente
-(pas de champ `username`). Le reste est réécrit pour le modèle V2/V3:
-`Organization` hiérarchique, `Role` avec `rank`/`is_system`,
-`RoleAssignment` (plus de `Membership.role`).
-
-Aucune donnée Highly Sensitive (section 26.4) dans un `list_display` :
-`password`, `token_hash`, `secret_encrypted` restent absents des vues
-liste, en lecture seule sous forme non exploitable, ou carrément exclus.
+Configuration de l'administration Django pour le domaine IAM (Identity & Access Management).
+Garantit la sécurité de l'interface en bloquant l'affichage et la modification des secrets.
 """
 
 from __future__ import annotations
+
+import logging
 
 from django import forms
 from django.contrib import admin
@@ -29,9 +24,11 @@ from apps.iam.models import (
     User,
 )
 
+logger = logging.getLogger(__name__)
+
 
 # =============================================================================
-# User — formulaires dédiés (pas de champ `username`)
+# User
 # =============================================================================
 
 class UserCreationForm(forms.ModelForm):
@@ -149,17 +146,12 @@ class RoleAdmin(admin.ModelAdmin):
     inlines = [RolePermissionInline]
 
     def get_readonly_fields(self, request, obj=None):
-        # Un rôle système est géré par la plateforme (code +
-        # `bootstrap_iam`), jamais édité à la main en admin (section 68) —
-        # évite une divergence silencieuse entre le code et la DB.
         base = ["id", "created_at", "updated_at"]
         if obj is not None and obj.is_system:
             return base + ["name", "organization", "rank", "is_system"]
         return base
 
     def get_inline_instances(self, request, obj=None):
-        # Un rôle système : le tableau de permissions reste visible en
-        # lecture (utile pour diagnostiquer), mais non éditable en ligne.
         inlines = super().get_inline_instances(request, obj)
         if obj is not None and obj.is_system:
             for inline in inlines:
@@ -202,7 +194,7 @@ class RoleAssignmentAdmin(admin.ModelAdmin):
 
 
 # =============================================================================
-# Device / Session / MFA — pas de secret en clair
+# Device / Session / MFA
 # =============================================================================
 
 @admin.register(Device)
@@ -224,4 +216,4 @@ class SessionAdmin(admin.ModelAdmin):
 class MFADeviceAdmin(admin.ModelAdmin):
     list_display = ("user", "is_active", "verified_at", "revoked_at")
     raw_id_fields = ("user",)
-    exclude = ("secret_encrypted",)  # jamais affiché, même en lecture seule (section 26.4)
+    exclude = ("secret_encrypted",)

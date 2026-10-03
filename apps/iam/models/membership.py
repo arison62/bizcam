@@ -1,9 +1,9 @@
-"""
-Membership: a User's belonging to a tenant ROOT. No role attached —
-RoleAssignment carries roles.
-"""
+# apps/iam/models/membership.py
+"""Modèle définissant l'appartenance d'un utilisateur à une organisation racine."""
 
 from __future__ import annotations
+
+import logging
 
 from django.db import models
 from django.utils import timezone
@@ -12,13 +12,11 @@ from apps.core.models import BizcamBaseModel
 from apps.iam.models.organization import Organization
 from apps.iam.models.user import User
 
+logger = logging.getLogger(__name__)
+
 
 class Membership(BizcamBaseModel):
-    """User ↔ Tenant root.
-
-    `organization` MUST reference a root (`organization.is_root`). Enforced by
-    `MembershipService`, not by SQL (V2 schema forbids triggers).
-    """
+    """Liaison Utilisateur ↔ Tenant."""
 
     class Status(models.TextChoices):
         INVITED = "INVITED", "Invité"
@@ -42,6 +40,7 @@ class Membership(BizcamBaseModel):
 
     class Meta:
         db_table = "memberships"
+        app_label = "iam"
         constraints = [
             models.UniqueConstraint(
                 fields=["organization", "user"], name="uq_memberships_org_user"

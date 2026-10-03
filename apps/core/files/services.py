@@ -1,22 +1,11 @@
+# apps/core/files/services.py
 """
-apps/core/files/services.py — FileService orchestrates upload, retrieval, and management.
-
-Pipeline (fail-fast, nothing persisted until the last step):
-  1. Size validation
-  2. MIME detection from content (not client-declared)
-  3. Image dimensions extraction (if applicable)
-  4. SHA-256 checksum (informational only)
-  5. Synchronous antivirus scan (fail‑closed)
-  6. Storage write (unique random key)
-  7. Metadata persistence
-
-Key design decisions:
-- `storage_key` is unique per file (uuid4) — no physical deduplication.
-- `checksum` is kept on `File` for integrity/deduplication UI only.
-- `delete(hard=True)` is safe because storage keys are never shared.
-- `url()` supports `direct`/`signed` (delegates to Django Storage) or `proxy` (local private files).
+Service d'orchestration du domaine des fichiers.
+Gère l'upload (validation stricte, antivirus, stockage), la récupération, 
+les rendus d'images et le cycle de vie physique et logique.
 """
 
+import logging
 import os
 import uuid
 from typing import BinaryIO
@@ -35,11 +24,13 @@ from apps.core.files.security.mime import detect_mime_type
 from apps.core.files.security.validators import compute_sha256, get_size, validate_mime, validate_size
 from apps.core.files.storage import get_profile_config, get_storage_for_profile
 
+logger = logging.getLogger(__name__)
+
 NAME_MAX_LENGTH = 255
 
 
 def _safe_name(name: str) -> str:
-    """Strip path components and truncate to field length."""
+    """Nettoie le nom de fichier et le tronque à la taille maximale du champ."""
     name = os.path.basename(name).strip()
     name = name[:NAME_MAX_LENGTH]
     return name or "file"
@@ -50,6 +41,7 @@ def _extension(name: str) -> str:
 
 
 def _random_storage_key(extension: str) -> str:
+    """Génère une clé de stockage globalement unique (UUID4)."""
     key = f"files/{uuid.uuid4().hex}"
     return f"{key}.{extension}" if extension else key
 
@@ -62,9 +54,13 @@ class FileService:
         name: str,
         profile: str,
         organization_id: uuid.UUID,
-        actor_id: "uuid.UUID | None" = None,
+        actor_id: uuid.UUID | None = None,
         metadata: dict | None = None,
     ) -> File:
+        """
+        Exécute le pipeline d'upload complet et sécurisé.
+        Aucune donnée n'est persistée si l'une des étapes de validation échoue.
+        """
         name = _safe_name(name)
         profile_config = get_profile_config(profile)
         storage = get_storage_for_profile(profile)
@@ -108,10 +104,10 @@ class FileService:
                 id=file_id, organization_id=organization_id, status=File.Status.ACTIVE,
             )
         except File.DoesNotExist as exc:
-            raise FileRecordNotFoundError(f"File {file_id} not found.") from exc
+            raise FileRecordNotFoundError(f"Fichier {file_id} introuvable.") from exc
 
     def url(self, file: File) -> str:
-        """Generate the access URL according to the profile's URL_MODE."""
+        """Génère l'URL d'accès selon le mode configuré par le profil (direct, signed, proxy)."""
         config = get_profile_config(file.profile)
         storage = get_storage_for_profile(file.profile)
         url_mode = config.get("URL_MODE", "direct")
@@ -119,16 +115,20 @@ class FileService:
         if url_mode == "proxy":
             return f"/api/files/{file.id}/content/"
         if url_mode not in {"direct", "signed"}:
-            raise FileValidationError(f"Unsupported URL_MODE: {url_mode!r}.")
+            raise FileValidationError(f"URL_MODE non supporté : {url_mode!r}.")
         return storage.url(file.storage_key)
 
     def delete(self, file: File, *, hard: bool = False) -> None:
-        """Soft-delete by default. Hard-delete also removes physical bytes."""
+        """
+        Supprime un fichier (logique par défaut).
+        Une suppression 'hard' détruit également l'objet physique sur le stockage.
+        """
         if hard:
             storage = get_storage_for_profile(file.profile)
             storage.delete(file.storage_key)
             file.delete()
             return
+        
         file.status = File.Status.DELETED
         file.deleted_at = timezone.now()
         file.save(update_fields=["status", "deleted_at"])
@@ -141,12 +141,13 @@ class FileService:
         target,
         organization_id: uuid.UUID,
         role: str = "default",
-        actor_id: "uuid.UUID | None" = None,
+        actor_id: uuid.UUID | None = None,
         sort_order: int = 0,
         metadata: dict | None = None,
     ) -> FileAttachment:
+        """Attache un fichier existant à une entité métier (polymorphique)."""
         if file.organization_id != organization_id:
-            raise FileRecordNotFoundError("This file does not belong to this organization.")
+            raise FileRecordNotFoundError("Ce fichier n'appartient pas à cette organisation.")
 
         content_type = ContentType.objects.get_for_model(target, for_concrete_model=False)
         return FileAttachment.objects.create(
@@ -164,7 +165,7 @@ class FileService:
         FileAttachment.objects.filter(id=attachment_id, organization_id=organization_id).delete()
 
     def for_object(self, *, target, organization_id: uuid.UUID, role: str | None = None) -> list[File]:
-        """Return active files attached to the given target, ordered by sort_order/created_at."""
+        """Retourne la liste ordonnée des fichiers actifs rattachés à une cible."""
         content_type = ContentType.objects.get_for_model(target, for_concrete_model=False)
         qs = FileAttachment.objects.select_related("file").filter(
             organization_id=organization_id,
@@ -177,9 +178,9 @@ class FileService:
         return [attachment.file for attachment in qs.order_by("sort_order", "created_at")]
 
     def rendition_url(self, file: File, spec: str) -> str:
-        """Generate and cache an image rendition (fit/fill/width)."""
+        """Génère (et met en cache) une déclinaison d'image selon une spécification (ex: fit-200x200)."""
         if file.mime_type not in SUPPORTED_IMAGES:
-            raise FileValidationError("Renditions are only available for supported images.")
+            raise FileValidationError("Les déclinaisons ne sont disponibles que pour les images supportées.")
 
         try:
             mode, dimensions = spec.split("-", 1)
@@ -190,13 +191,12 @@ class FileService:
                 width, height = int(dimensions), None
         except ValueError as exc:
             raise FileValidationError(
-                "Rendition spec must be like fit-200x200, fill-200x200, or width-800."
+                "Le format de la spécification doit être de type fit-200x200, fill-200x200, ou width-800."
             ) from exc
 
         config = get_profile_config(file.profile)
         storage = get_storage_for_profile(file.profile)
 
-        # Probe extension: actual format determined by make_rendition()
         probe_ext = "jpg" if file.mime_type == "image/jpeg" else "png"
         rendition_key = f"renditions/{file.id}/{spec}.{probe_ext}"
 
@@ -211,7 +211,7 @@ class FileService:
         return storage.url(rendition_key)
 
     def open_response(self, file: File) -> FileResponse:
-        """Return a FileResponse for a file (used with URL_MODE='proxy')."""
+        """Génère une FileResponse Django pour servir le fichier (mode proxy)."""
         storage = get_storage_for_profile(file.profile)
         stream = storage.open(file.storage_key, "rb")
         response = FileResponse(stream, content_type=file.mime_type)

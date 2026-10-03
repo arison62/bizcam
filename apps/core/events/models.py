@@ -1,19 +1,21 @@
+# apps/core/events/models.py
 """
-core/events/models.py
-Transactional outbox and processed message ledger.
-Mirrors the SQL schema (outbox_messages / processed_messages).
+Modèles pour la Transactional Outbox et l'idempotence (Inbox pattern).
+"""
 
-Note: organization_id is stored as UUID (no FK) to keep the outbox
-infrastructure decoupled from domain models.
-"""
 from __future__ import annotations
 
+import logging
 import uuid
 
 from django.db import models
 
+logger = logging.getLogger(__name__)
+
 
 class OutboxMessage(models.Model):
+    """Message de l'Outbox garantissant la livraison au moins une fois (at-least-once)."""
+    
     class Status(models.TextChoices):
         PENDING = "PENDING", "En attente"
         PROCESSING = "PROCESSING", "En cours"
@@ -69,14 +71,15 @@ class OutboxMessage(models.Model):
 
 
 class ProcessedMessage(models.Model):
-    """Idempotency ledger per (message, handler)."""
+    """Ledger d'idempotence au niveau du couple (message, handler)."""
+    
     class Status(models.TextChoices):
         SUCCESS = "SUCCESS", "Réussi"
         FAILED = "FAILED", "Échoué"
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     message = models.ForeignKey(OutboxMessage, on_delete=models.CASCADE, related_name="processed_entries")
-    handler_name = models.CharField(max_length=255)  # full import path
+    handler_name = models.CharField(max_length=255)
     status = models.CharField(max_length=20, choices=Status.choices)
     last_error = models.TextField(null=True, blank=True)
     updated_at = models.DateTimeField(auto_now=True)

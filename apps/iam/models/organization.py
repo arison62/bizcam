@@ -1,6 +1,9 @@
-"""Hierarchical organizational unit. Replaces V1 flat Organization/Branch."""
+# apps/iam/models/organization.py
+"""Modèle d'organisation (tenant racine ou sous-organisation hiérarchique)."""
 
 from __future__ import annotations
+
+import logging
 
 from django.db import models
 from django.db.models import Q
@@ -8,15 +11,15 @@ from django.db.models import Q
 from apps.core.models import BizcamBaseModel
 from apps.iam.models.user import User
 
+logger = logging.getLogger(__name__)
+
+_IMMUTABLE_FIELDS = ("parent_id", "root_id")
+
 
 class Organization(BizcamBaseModel):
-    """Root tenant OR sub-organization.
-
-    Invariants enforced by the Service layer (V2 forbids DB triggers):
-    - root: `parent_id IS NULL` and `root_id = id`
-    - sub-org: `parent_id IS NOT NULL` and `root_id = root(parent)`
-    - no cycles
-    - changing `parent` is a dedicated operation
+    """
+    Entité organisationnelle. 
+    Les modifications de parent/racine sont strictement interdites après création.
     """
 
     class Kind(models.TextChoices):
@@ -54,8 +57,6 @@ class Organization(BizcamBaseModel):
     name = models.CharField(max_length=255)
     code = models.CharField(max_length=100, null=True, blank=True)
     country = models.CharField(max_length=100, null=True, blank=True)
-    # V3 has FK to core.currencies; kept as plain CharField for now to avoid
-    # a cross-app migration dependency at IAM creation time.
     currency = models.CharField(max_length=3, default="XAF")
     timezone = models.CharField(max_length=50, default="Africa/Douala")
     settings = models.JSONField(default=dict, blank=True)
@@ -72,6 +73,7 @@ class Organization(BizcamBaseModel):
 
     class Meta:
         db_table = "organizations"
+        app_label = "iam"
         constraints = [
             models.UniqueConstraint(
                 fields=["root", "code"],
@@ -84,6 +86,23 @@ class Organization(BizcamBaseModel):
             models.Index(fields=["root"], name="idx_organizations_root"),
             models.Index(fields=["root", "status"], name="idx_organizations_root_status"),
         ]
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self._loaded = {f: getattr(self, f) for f in _IMMUTABLE_FIELDS}
+
+    def save(self, *args, **kwargs):
+        """Garantit l'immuabilité de la hiérarchie après création."""
+        if self.pk is not None:
+            for field_name in _IMMUTABLE_FIELDS:
+                if getattr(self, field_name) != self._loaded[field_name]:
+                    label = field_name.removesuffix("_id")
+                    raise ValueError(
+                        f"Organization.{label} est immuable après création. "
+                        "Le déplacement d'une organisation n'est pas autorisé."
+                    )
+        super().save(*args, **kwargs)
+        self._loaded = {f: getattr(self, f) for f in _IMMUTABLE_FIELDS}
 
     def __str__(self) -> str:
         return self.name

@@ -1,5 +1,5 @@
 """
-apps/iam/services/auth_service.py — Authentication orchestration.
+Service d'orchestration de l'authentification (Connexion, Renouvellement, Déconnexion).
 """
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ from django.db import transaction
 from django.http import Http404
 from ninja.errors import AuthenticationError, AuthorizationError
 
+from apps.core.audit.services import audit_service
 from apps.core.dtos import PaginatedResult
 from apps.core.pagination import paginate_queryset
 from apps.iam.auth import device as device_service
@@ -20,11 +21,6 @@ from apps.iam.models import User
 
 
 class AuthService:
-
-    # -------------------------------------------------------------------------
-    # Login
-    # -------------------------------------------------------------------------
-
     def login(
         self,
         *,
@@ -38,16 +34,16 @@ class AuthService:
     ) -> LoginResultDTO:
         user = authenticate(request=request, username=identifier, password=password)
         if user is None:
-            raise AuthenticationError(message = "Invalid credentials.")
+            raise AuthenticationError(message="Identifiants invalides.")
         if not user.is_active:
-            raise AuthenticationError(message = "Account disabled.")
+            raise AuthenticationError(message="Compte désactivé.")
 
         with transaction.atomic():
             device = device_service.resolve_device(
-                user = user , 
-                device_identifier = device_identifier,
-                platform = platform,
-                user_agent_str = user_agent,
+                user=user, 
+                device_identifier=device_identifier,
+                platform=platform,
+                user_agent_str=user_agent,
             )
 
             session_id = uuid.uuid4()
@@ -65,7 +61,14 @@ class AuthService:
             user.last_login = session.created_at
             user.save(update_fields=["last_login"])
 
-        # Conversion vers les DTOs avant de retourner
+            # Trace de sécurité : Connexion réussie
+            audit_service.log_security_event(
+                event_type="LOGIN_SUCCESS",
+                user_id=user.id,
+                ip_address=ip_address,
+                user_agent=user_agent,
+            )
+
         return LoginResultDTO(
             user=UserDTO.from_model(user),
             session=SessionDTO.from_model(session),
@@ -73,47 +76,55 @@ class AuthService:
             refresh_token=refresh,
         )
 
-    # -------------------------------------------------------------------------
-    # Refresh
-    # -------------------------------------------------------------------------
-
     def refresh(self, refresh_token: str) -> str:
         try:
             decode_refresh(refresh_token)
         except Exception:
-            raise AuthenticationError(message="Invalid or expired refresh token.")
+            raise AuthenticationError(message="Refresh token invalide ou expiré.")
 
         session = session_lifecycle.find_active_session_by_refresh(refresh_token)
         if session is None:
-            raise AuthenticationError(message="Session revoked, expired, or user inactive.")
+            raise AuthenticationError(message="Session révoquée, expirée, ou utilisateur inactif.")
 
         access_token, _ = generate_token_pair(session.user, session.id)
         return access_token
-
-    # -------------------------------------------------------------------------
-    # Logout & Introspection
-    # -------------------------------------------------------------------------
 
     def logout(self, session_id: uuid.UUID) -> None:
         session = session_lifecycle.get_session(session_id)
         if session is not None:
             session_lifecycle.revoke_session(session)
+            
+            # Trace de sécurité : Déconnexion volontaire
+            audit_service.log_security_event(
+                event_type="LOGOUT_SUCCESS",
+                user_id=session.user_id,
+            )
 
     def logout_all(self, user: User) -> int:
-        return session_lifecycle.revoke_all_user_sessions(user)
+        count = session_lifecycle.revoke_all_user_sessions(user)
+        if count > 0:
+            audit_service.log_security_event(
+                event_type="LOGOUT_ALL_SESSIONS",
+                user_id=user.id,
+                metadata={"sessions_revoked": count}
+            )
+        return count
 
     def list_active_sessions(self, user: User, page: int, per_page: int) -> PaginatedResult[SessionDTO]:
-        """Returns a paginated result of SessionDTOs."""
         qs = session_lifecycle.list_active_sessions(user)
-        # La pagination se fait ici, avec le mapping vers SessionDTO
         return paginate_queryset(qs, SessionDTO, page, per_page)
 
     def revoke_session(self, user: User, session_id: uuid.UUID) -> None:
         session = session_lifecycle.get_session(session_id)
         
         if session is None:
-            raise Http404("Session not found.")
+            raise Http404("Session introuvable.")
         if session.user_id != user.id:
-            raise AuthorizationError(message="You cannot revoke another user's session.")
+            raise AuthorizationError(message="Vous ne pouvez pas révoquer la session d'un autre utilisateur.")
             
         session_lifecycle.revoke_session(session)
+        audit_service.log_security_event(
+            event_type="SESSION_REVOKED",
+            user_id=user.id,
+            metadata={"revoked_session_id": str(session_id)}
+        )

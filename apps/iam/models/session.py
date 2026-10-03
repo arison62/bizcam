@@ -1,7 +1,9 @@
-"""Authentication sessions, devices, MFA, password reset tokens."""
+# apps/iam/models/session.py
+"""Modèles pour les sessions, périphériques, MFA et jetons de réinitialisation."""
 
 from __future__ import annotations
 
+import logging
 import uuid
 
 from django.db import models
@@ -10,9 +12,11 @@ from django.utils import timezone
 from apps.core.models import BizcamCreatedModel
 from apps.iam.models.user import User
 
+logger = logging.getLogger(__name__)
+
 
 class Device(BizcamCreatedModel):
-    """Logical device. Groups sessions, enables targeted revocation."""
+    """Périphérique logique regroupant des sessions."""
 
     user = models.ForeignKey(
         User, on_delete=models.CASCADE, related_name="devices", db_column="user_id"
@@ -24,6 +28,7 @@ class Device(BizcamCreatedModel):
 
     class Meta:
         db_table = "devices"
+        app_label = "iam"
         indexes = [models.Index(fields=["user"], name="idx_devices_user")]
         constraints = [
             models.UniqueConstraint(
@@ -41,14 +46,7 @@ class Device(BizcamCreatedModel):
 
 
 class Session(models.Model):
-    """Application session (refresh-token JWT).
-
-    Distinct from `django.contrib.sessions` (cookie). Never a snapshot of
-    rights: authorization is re-evaluated per request.
-
-    `token_hash` is a hash of the refresh token, never the token itself.
-    Custom shape (no `updated_at`; `last_activity_at` is explicit).
-    """
+    """Session d'application liée à un jeton de rafraîchissement (JWT)."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
@@ -72,6 +70,7 @@ class Session(models.Model):
 
     class Meta:
         db_table = "sessions"
+        app_label = "iam"
         indexes = [models.Index(fields=["user"], name="idx_sessions_user")]
 
     def __str__(self) -> str:
@@ -83,7 +82,7 @@ class Session(models.Model):
 
 
 class MFADevice(BizcamCreatedModel):
-    """MFA authenticator. `secret_encrypted` is Highly Sensitive."""
+    """Authentificateur MFA."""
 
     user = models.ForeignKey(
         User, on_delete=models.CASCADE, related_name="mfa_devices", db_column="user_id"
@@ -95,6 +94,7 @@ class MFADevice(BizcamCreatedModel):
 
     class Meta:
         db_table = "mfa_devices"
+        app_label = "iam"
         indexes = [models.Index(fields=["user"], name="idx_mfa_devices_user")]
 
     def __str__(self) -> str:
@@ -102,7 +102,7 @@ class MFADevice(BizcamCreatedModel):
 
 
 class PasswordResetToken(models.Model):
-    """Single-use reset token. `token_hash` is a hash of the sent token."""
+    """Jeton à usage unique pour la réinitialisation de mot de passe."""
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
     user = models.ForeignKey(
@@ -118,6 +118,7 @@ class PasswordResetToken(models.Model):
 
     class Meta:
         db_table = "password_reset_tokens"
+        app_label = "iam"
         indexes = [models.Index(fields=["user"], name="idx_password_reset_tokens_user")]
 
     def __str__(self) -> str:

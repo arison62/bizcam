@@ -35,3 +35,8 @@ wheels/
 # Virtual environments
 .venv
 node_modules
+
+# Django stuff:
+media
+staticfiles
+*.sqlite3

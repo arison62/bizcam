@@ -1,6 +1,9 @@
-"""Global identity. No `PermissionsMixin`: BizCam uses its own RBAC."""
+# apps/iam/models/user.py
+"""Modèle de l'identité globale (User). Ne dépend d'aucun tenant."""
 
 from __future__ import annotations
+
+import logging
 
 from django.contrib.auth.base_user import AbstractBaseUser
 from django.core.exceptions import ValidationError
@@ -10,8 +13,12 @@ from django.db.models import Q
 from apps.core.models import BizcamBaseModel
 from apps.iam.managers import UserManager
 
+logger = logging.getLogger(__name__)
+
 
 class User(AbstractBaseUser, BizcamBaseModel):
+    """Identité de l'utilisateur. Le RBAC métier remplace PermissionsMixin."""
+    
     email = models.EmailField(max_length=255, null=True, blank=True)
     phone = models.CharField(max_length=50, null=True, blank=True)
     password = models.CharField(max_length=255, db_column="password_hash")
@@ -32,6 +39,7 @@ class User(AbstractBaseUser, BizcamBaseModel):
 
     class Meta:
         db_table = "users"
+        app_label = "iam"
         constraints = [
             models.UniqueConstraint(
                 fields=["email"],
@@ -51,7 +59,7 @@ class User(AbstractBaseUser, BizcamBaseModel):
     def clean(self) -> None:
         super().clean()
         if not self.email and not self.phone:
-            raise ValidationError("A user must have at least an email or a phone.")
+            raise ValidationError("Un utilisateur doit posséder au moins un email ou un téléphone.")
 
     @property
     def full_name(self) -> str:

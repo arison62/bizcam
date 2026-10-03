@@ -1,24 +1,22 @@
+# apps/core/files/facade.py
 """
-apps/core/files/facade.py — Public API for all BizCam domains.
-
-This is the only entry point other apps should use:
-
-    from apps.core.files import files
-
-    files.upload(...)
-    files.attach(...)
-    files.for_object(...)
-    files.url(...)
-    files.delete(...)
-
-No other domain should import FileService, File models, or Django Storage
-directly. This facade ensures a stable, decoupled interface.
+Façade publique du domaine des fichiers pour les autres applications BizCam.
+Point d'entrée unique garantissant un couplage faible : aucun autre domaine
+ne doit importer directement `FileService`, les modèles `File` ou le stockage.
 """
+
+import logging
 
 from apps.core.files.services import file_service
 
+logger = logging.getLogger(__name__)
+
 
 class FilesFacade:
+    """
+    Interface publique exposant statiquement les méthodes du service des fichiers.
+    Usage : from apps.core.files.facade import files
+    """
     upload = staticmethod(file_service.upload)
     get = staticmethod(file_service.get)
     url = staticmethod(file_service.url)

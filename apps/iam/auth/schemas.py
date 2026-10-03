@@ -1,8 +1,8 @@
 """
-apps/iam/auth/schemas.py — Input/output schemas for the auth API.
+Schémas de validation (DTO) pour l'API d'authentification[cite: 4].
 
-Response envelopes (`StandardResponse`, `PaginatedResponse`) wrap the
-domain DTOs below. This module only defines the *domain* payloads.
+Les réponses sont encapsulées par le routeur (`StandardResponse`, `PaginatedResponse`). 
+Ce module définit uniquement les données métiers internes[cite: 4].
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from ninja import Schema
 # -----------------------------------------------------------------------------
 
 class LoginIn(Schema):
-    identifier: str          # email or phone
+    identifier: str
     password: str
 
 
@@ -27,7 +27,7 @@ class RefreshIn(Schema):
 
 
 # -----------------------------------------------------------------------------
-# Output payloads (wrapped in StandardResponse at the router layer)
+# Output
 # -----------------------------------------------------------------------------
 
 class UserOut(Schema):
@@ -38,7 +38,6 @@ class UserOut(Schema):
 
 
 class TokenPairOut(Schema):
-    """Returned inside `StandardResponse[TokenPairOut].data`."""
     access_token: str
     refresh_token: str
     session_id: uuid.UUID
@@ -46,7 +45,6 @@ class TokenPairOut(Schema):
 
 
 class AccessOut(Schema):
-    """Returned inside `StandardResponse[AccessOut].data`."""
     access_token: str
 
 

@@ -1,5 +1,5 @@
 """
-apps/iam/auth/device.py — Device resolution and tracking.
+Résolution et suivi des appareils (devices) de connexion[cite: 3].
 """
 from __future__ import annotations
 
@@ -14,8 +14,8 @@ from apps.iam.models import Device, User
 
 def _extract_platform(user_agent_str: str | None) -> str:
     """
-    Parse le User-Agent brut pour en extraire une plateforme lisible.
-    Respecte la limite de 50 caractères de la colonne SQL `platform VARCHAR(50)`.
+    Extrait une plateforme lisible depuis le User-Agent (ex: "PC / Windows 10")[cite: 3].
+    Tronqué à 50 caractères pour respecter la contrainte de la base de données[cite: 3].
     """
     if not user_agent_str:
         return "Unknown"
@@ -25,10 +25,8 @@ def _extract_platform(user_agent_str: str | None) -> str:
         device_family = ua.device.family or "Unknown Device"
         os_family = ua.os.family or "Unknown OS"
         
-        # Ex: "iPhone / iOS", "PC / Windows 10", "Samsung GT-I9300 / Android"
         platform_str = f"{device_family} / {os_family}"
         
-        # Tronquage de sécurité pour la contrainte SQL
         return platform_str[:50]
     except Exception:
         return "Unknown"
@@ -41,25 +39,23 @@ def resolve_device(
     user_agent_str: str | None = None,
 ) -> Device:
     """
-    Résout ou crée un Device pour l'utilisateur.
-    Utilise le User-Agent pour identifier de manière unique l'appareil 
-    et extraire une plateforme lisible.
+    Récupère ou crée un appareil unique pour l'utilisateur[cite: 3].
+    Utilise un hachage du User-Agent comme empreinte si aucun identifiant n'est fourni[cite: 3].
     """
     
-    # 1. Fallback intelligent pour le device_identifier
+    # 1. Fallback sur le User-Agent ou un identifiant aléatoire
     if not device_identifier:
         if user_agent_str:
-            # Hash stable basé sur le User-Agent pour identifier ce navigateur/appareil
             device_identifier = hashlib.sha256(user_agent_str.encode("utf-8")).hexdigest()[:32]
         else:
             device_identifier = f"unknown-{uuid.uuid4().hex[:8]}"
 
-    # 2. Extraction de la plateforme lisible via user-agents
+    # 2. Extraction de la plateforme
     final_platform = _extract_platform(user_agent_str)
     if final_platform == "Unknown" and platform:
         final_platform = platform[:50]
 
-    # 3. Création ou récupération (get_or_create)
+    # 3. Création ou récupération
     device, created = Device.objects.get_or_create(
         user=user,
         device_identifier=device_identifier,
@@ -68,15 +64,13 @@ def resolve_device(
         }
     )
 
-    # 4. Mise à jour des métadonnées (last_seen_at, platform)
+    # 4. Mise à jour de la dernière activité et de l'OS s'il a changé
     update_fields = []
     now = timezone.now()
     
-    # Mise à jour systématique de last_seen_at à chaque login
     device.last_seen_at = now
     update_fields.append("last_seen_at")
     
-    # Mise à jour de la plateforme si elle a changé (ex: mise à jour de l'OS)
     if device.platform != final_platform:
         device.platform = final_platform
         update_fields.append("platform")

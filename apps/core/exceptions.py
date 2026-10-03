@@ -1,32 +1,22 @@
+# apps/core/exceptions.py
 """
-apps/core/exceptions.py — Business exceptions.
-
-These exceptions are transport-agnostic: a Service can raise them without
-knowing if it is called from Django Ninja, an Inertia view, a management
-command, or a Huey task (see rule: "Service never knows about HttpResponse").
-
-HTTP status mapping is done exclusively at the API boundary via the
-`http_status` attribute and a global exception handler — never scattered
-across endpoints.
-
-All exceptions inherit from `BusinessError` and provide a stable `default_code`
-slug that frontends can rely on for specific UI behaviours, independent of
-the HTTP status or human-readable message.
-
-This list is not exhaustive; additional domain-specific exceptions may be added
-as needed.
+Exceptions métier de l'application BizCam.
+Agnostiques du transport (API, vues, CLI, tâches asynchrones).
+Le mapping vers les statuts HTTP est géré exclusivement à la frontière de l'API.
 """
 
 from __future__ import annotations
 
+import logging
 from typing import Any, Optional
+
+logger = logging.getLogger(__name__)
 
 
 class BusinessError(Exception):
-    """Generic violation of a business rule.
-
-    Default HTTP status: 422 (Unprocessable Entity) — the request is
-    syntactically valid but violates domain logic.
+    """
+    Erreur générique indiquant la violation d'une règle métier.
+    Par défaut, correspond à une requête syntaxiquement valide mais sémantiquement refusée (422).
     """
 
     default_message = "Une règle métier a été violée."
@@ -40,10 +30,10 @@ class BusinessError(Exception):
 
 
 class NotFoundError(BusinessError):
-    """Resource not found (or not accessible within the caller's scope).
-
-    Never distinguish between "does not exist" and "exists but out of scope"
-    in the response to avoid information leaks (section 4.1)."""
+    """
+    Ressource introuvable ou hors du périmètre autorisé de l'utilisateur.
+    (Ne différencie pas "n'existe pas" de "hors périmètre" pour des raisons de sécurité).
+    """
 
     default_message = "Ressource introuvable."
     default_code = "not_found"
@@ -51,7 +41,7 @@ class NotFoundError(BusinessError):
 
 
 class PermissionDeniedError(BusinessError):
-    """Authenticated caller lacks the required permission or object-level scope."""
+    """L'utilisateur ne possède pas la permission requise ou le périmètre d'objet adéquat."""
 
     default_message = "Action non autorisée."
     default_code = "forbidden"
@@ -59,8 +49,7 @@ class PermissionDeniedError(BusinessError):
 
 
 class ConflictError(BusinessError):
-    """Concurrent state conflict: double confirmation, optimistic lock failure,
-    idempotency violation."""
+    """Conflit d'état concurrent : double validation, échec de verrou optimiste, violation d'idempotence."""
 
     default_message = "Conflit d'état détecté."
     default_code = "conflict"
@@ -68,12 +57,10 @@ class ConflictError(BusinessError):
 
 
 class ValidationError(BusinessError):
-    """Syntactically valid input (validated by Pydantic DTO) but semantically
-    invalid according to domain rules (e.g., quantity exceeds available stock).
-
-    To avoid naming collisions with `pydantic.ValidationError` or
-    `ninja.errors.ValidationError`, import this as `BusinessValidationError`
-    when needed."""
+    """
+    Données sémantiquement invalides selon les règles métier.
+    (À importer sous l'alias `BusinessValidationError` pour éviter les collisions avec Pydantic/Ninja).
+    """
 
     default_message = "Données invalides."
     default_code = "validation_error"
@@ -81,9 +68,10 @@ class ValidationError(BusinessError):
 
 
 class QuotaExceededError(BusinessError):
-    """Subscription plan limit reached (e.g., product count, member count,
-    branch count). HTTP 402 (Payment Required) distinct from 403 to allow
-    frontends to propose an upgrade rather than a generic error."""
+    """
+    Limite du plan d'abonnement SaaS atteinte (produits, membres, etc.).
+    Le statut 402 permet au frontend de proposer une mise à niveau (upgrade).
+    """
 
     default_message = "Quota de votre offre dépassé."
     default_code = "quota_exceeded"
