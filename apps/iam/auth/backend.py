@@ -1,42 +1,39 @@
+# apps/iam/auth/backend.py
 """
-Classes d'authentification pour Django Ninja[cite: 2].
-
-Implémente une authentification stricte par jeton Bearer.
-La validation de l'état de la session (actif/révoqué) est déléguée 
-à `resolve_active_session` pour profiter de la couche de cache[cite: 2].
+Authentification Bearer JWT Django Ninja appuyée sur `django.contrib.sessions` (`ResolvedSession`).
+Réutilise `request.session_row` déjà validé par `IAMSessionMiddleware` afin d'éviter
+tout double décodage JWT ou double appel à `resolve_session`.
 """
 
 from __future__ import annotations
 
+from typing import Optional
+
+from django.http import HttpRequest
 from ninja.security import HttpBearer
 
 from apps.iam.auth import session_lifecycle
 from apps.iam.auth.tokens import decode_access
+from apps.iam.models.user import User
 
 
 class JWTAuth(HttpBearer):
-    """
-    Authentification Bearer stricte. 
-    Rejette avec une erreur 401 si le jeton est manquant, invalide ou si la session est révoquée[cite: 2].
-    """
+    """Authentification Bearer stricte appuyée sur `django_session`."""
 
-    def authenticate(self, request, token: str):
+    def authenticate(self, request: HttpRequest, token: str) -> Optional[User]:
+        resolved = getattr(request, "session_row", None)
+        if resolved is not None:
+            return resolved.user
+
         try:
             payload = decode_access(token)
+            raw_sid = payload.get("sid")
+            resolved = session_lifecycle.resolve_session(raw_sid)
         except Exception:
-            # Jeton malformé, expiré ou signature invalide (Ninja renvoie 401)[cite: 2]
             return None
 
-        session_id = payload.get("session_id")
-        if not session_id:
-            # Cas théoriquement impossible avec des jetons valides[cite: 2]
+        if resolved is None:
             return None
 
-        # Vérifie en cache/DB si la session est toujours active[cite: 2]
-        session = session_lifecycle.resolve_active_session(session_id)
-        if session is None:
-            return None
-
-        # Attache la session à la requête pour un usage ultérieur (ex: mise à jour de l'activité)[cite: 2]
-        request.session_row = session
-        return session.user
+        request.session_row = resolved
+        return resolved.user

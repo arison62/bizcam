@@ -1,41 +1,50 @@
+# apps/iam/auth/tokens.py
 """
-Génération et validation des jetons JWT[cite: 7].
+Utilitaires JWT (`ninja_jwt`) et hachage SHA-256 du refresh token.
+Injecte `sid` (32 caractères hexadécimaux pour `django_session`) et `session_id` (UUID)
+dans les claims des jetons Access et Refresh.
 """
+
 from __future__ import annotations
 
 import hashlib
 import uuid
+from typing import Any
 
 from ninja_jwt.tokens import AccessToken, RefreshToken
 
 
-def generate_token_pair(user, session_id: uuid.UUID) -> tuple[str, str]:
+def hash_refresh(raw_token: str) -> str:
+    """Calcule l'empreinte SHA-256 d'un refresh token."""
+    return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+
+def generate_token_pair(user, session_id: str | uuid.UUID) -> tuple[str, str]:
     """
-    Génère les jetons (access/refresh) en y injectant le `session_id`[cite: 7].
-    Les durées de vie sont gérées via `settings.NINJA_JWT`[cite: 7].
+    Génère une paire `(access_token, refresh_token)` liée à la clé de session `sid`.
+    Inclut à la fois `sid` (32 hex) et `session_id` (UUID canonique) pour la compatibilité.
     """
+    sid_uuid = uuid.UUID(str(session_id))
+    sid_hex = sid_uuid.hex
+
     refresh = RefreshToken.for_user(user)
-    refresh["session_id"] = str(session_id)
+    refresh["sid"] = sid_hex
+    refresh["session_id"] = str(sid_uuid)
 
     access = refresh.access_token
-    access["session_id"] = str(session_id)
+    access["sid"] = sid_hex
+    access["session_id"] = str(sid_uuid)
 
     return str(access), str(refresh)
 
 
-def decode_access(token: str) -> dict:
-    validated = AccessToken(token)
-    return dict(validated.payload)
+def decode_access(raw_token: str) -> dict[str, Any]:
+    """Valide et décode un jeton d'accès JWT."""
+    token = AccessToken(raw_token)
+    return dict(token.payload)
 
 
-def decode_refresh(token: str) -> dict:
-    validated = RefreshToken(token)
-    return dict(validated.payload)
-
-
-def hash_refresh(refresh_token: str) -> str:
-    """
-    Hache le refresh token en SHA-256[cite: 7].
-    Puisque ces jetons ont une forte entropie, un hachage asymétrique complexe est inutile[cite: 7].
-    """
-    return hashlib.sha256(refresh_token.encode()).hexdigest()
+def decode_refresh(raw_token: str) -> dict[str, Any]:
+    """Valide et décode un jeton de rafraîchissement JWT."""
+    token = RefreshToken(raw_token)
+    return dict(token.payload)

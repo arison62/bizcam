@@ -64,7 +64,7 @@ class ValidationError(BusinessError):
 
     default_message = "Données invalides."
     default_code = "validation_error"
-    http_status = 400
+    http_status = 422
 
 
 class QuotaExceededError(BusinessError):

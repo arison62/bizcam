@@ -147,9 +147,9 @@ class SecurityEvent(models.Model):
         db_table = "security_events"
         app_label = "core"
         indexes = [
-            models.Index(fields=["organization_id", "-created_at"], name="idx_security_events_org"),
-            models.Index(fields=["event_type", "-created_at"], name="idx_security_events_type_created"),
-            models.Index(fields=["user_id", "-created_at"], name="idx_security_events_user_created"),
+            models.Index(fields=["organization_id", "-created_at"]),
+            models.Index(fields=["event_type", "-created_at"]),
+            models.Index(fields=["user_id", "-created_at"]),
         ]
 
     def __str__(self) -> str:

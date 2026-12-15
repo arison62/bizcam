@@ -1,71 +1,133 @@
 """
-apps/iam/dto/auth.py — Domain DTOs for authentication services.
-Uses Pydantic BaseModel for validation and serialization.
-These objects never leak Django models outside the service layer.
+DTOs Pydantic dédiés à l'authentification, aux sessions (`DjangoSessionMeta`)
+et aux appareils (`Device`).
 """
+
 from __future__ import annotations
 
+import uuid
 from datetime import datetime
-from uuid import UUID
+from typing import Any, Optional, overload
 
-from pydantic import BaseModel, ConfigDict
+from apps.core.dtos import BaseDTO
+from apps.iam.models.session import Device, DjangoSessionMeta
+from apps.iam.models.user import User
 
-from apps.iam.models import Session, User
 
+class AuthUserDTO(BaseDTO):
+    """Représentation légère de l'utilisateur authentifié retournée lors du login."""
 
-class UserDTO(BaseModel):
-    """Projection of a User for the service layer."""
-    id: UUID
-    email: str | None
-    first_name: str | None
-    last_name: str | None
+    id: uuid.UUID
+    email: Optional[str] = None
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
     full_name: str
     is_superuser: bool
 
+    @overload
     @classmethod
-    def from_model(cls, user: User) -> UserDTO:
+    def from_model(cls, instance: User) -> AuthUserDTO: ...
+
+    @overload
+    @classmethod
+    def from_model(cls, instance: None) -> None: ...
+
+    @classmethod
+    def from_model(cls, instance: Any) -> Optional["AuthUserDTO"]:
+        if instance is None:
+            return None
+        full_name = getattr(instance, "full_name", None)
+        if not full_name:
+            full_name = f"{instance.first_name or ''} {instance.last_name or ''}".strip() or (
+                instance.email or str(instance.id)
+            )
         return cls(
-            id=user.id,
-            email=user.email,
-            first_name=user.first_name,
-            last_name=user.last_name,
-            # Adapté selon votre modèle User (propriété ou méthode)
-            full_name=user.full_name or f"{user.first_name or ''} {user.last_name or ''}".strip(),
-            is_superuser=user.is_superuser,
+            id=instance.id,
+            email=instance.email,
+            first_name=instance.first_name,
+            last_name=instance.last_name,
+            full_name=full_name,
+            is_superuser=bool(getattr(instance, "is_superuser", False)),
         )
 
 
-class SessionDTO(BaseModel):
-    """Projection of a Session for the service layer."""
-    id: UUID
-    ip_address: str | None
-    user_agent: str | None
-    device_identifier: str | None
+# Alias de rétrocompatibilité
+UserDTO = AuthUserDTO
+
+
+class SessionDTO(BaseDTO):
+    """DTO canonique représentant une session active (`DjangoSessionMeta`)."""
+
+    id: uuid.UUID
+    ip_address: Optional[str] = None
+    user_agent: Optional[str] = None
+    device_identifier: Optional[str] = None
+    platform: Optional[str] = None
     created_at: datetime
     last_activity_at: datetime
     expires_at: datetime
 
+    @overload
     @classmethod
-    def from_model(cls, session: Session) -> SessionDTO:
+    def from_model(cls, instance: DjangoSessionMeta) -> SessionDTO: ...
+
+    @overload
+    @classmethod
+    def from_model(cls, instance: None) -> None: ...
+
+    @classmethod
+    def from_model(cls, instance: Any) -> Optional["SessionDTO"]:
+        if instance is None:
+            return None
+        device = getattr(instance, "device", None)
+        raw_id = getattr(instance, "id", None) or getattr(instance, "session_key", None)
         return cls(
-            id=session.id,
-            ip_address=session.ip_address,
-            user_agent=session.user_agent,
-            device_identifier=session.device.device_identifier if session.device else None,
-            created_at=session.created_at,
-            last_activity_at=session.last_activity_at,
-            expires_at=session.expires_at,
+            id=uuid.UUID(str(raw_id)),
+            ip_address=str(instance.ip_address) if instance.ip_address else None,
+            user_agent=instance.user_agent,
+            device_identifier=(
+                getattr(instance, "device_identifier", None)
+                or (device.device_identifier if device else None)
+            ),
+            platform=getattr(instance, "platform", None) or (device.platform if device else None),
+            created_at=instance.created_at,
+            last_activity_at=instance.last_activity_at,
+            expires_at=instance.expires_at,
         )
 
+
+class DeviceDTO(BaseDTO):
+    """DTO canonique représentant un périphérique enregistré (`Device`)."""
+
+    id: uuid.UUID
+    user_id: uuid.UUID
+    device_identifier: str
+    platform: Optional[str] = None
+    last_seen_at: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+    created_at: datetime
+    active_sessions: int = 0
+
     @classmethod
-    def from_models(cls, sessions: list[Session]) -> list[SessionDTO]:
-        """Required by `paginate_queryset` in apps/core/pagination.py."""
-        return [cls.from_model(s) for s in sessions]
+    def from_model(cls, instance: Optional[Device]) -> Optional["DeviceDTO"]:
+        if instance is None:
+            return None
+        return cls(
+            id=instance.id,
+            user_id=instance.user_id,
+            device_identifier=instance.device_identifier,
+            platform=instance.platform,
+            last_seen_at=instance.last_seen_at,
+            revoked_at=instance.revoked_at,
+            created_at=instance.created_at,
+            active_sessions=int(getattr(instance, "active_sessions", 0)),
+        )
 
 
-class LoginResultDTO(BaseModel):
-    """Result of a successful login orchestration."""
-    user: UserDTO
+class LoginResultDTO(BaseDTO):
+    """Sortie typée de `AuthService.login`."""
+
+    user: AuthUserDTO
     session: SessionDTO
     access_token: str
     refresh_token: str

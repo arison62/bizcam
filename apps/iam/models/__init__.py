@@ -10,7 +10,7 @@ from apps.iam.models.permission import Permission
 from apps.iam.models.role import Role, RolePermission
 from apps.iam.models.membership import Membership
 from apps.iam.models.role_assignment import RoleAssignment
-from apps.iam.models.session import Device, Session, MFADevice, PasswordResetToken
+from apps.iam.models.session import Device, DjangoSessionMeta, MFADevice, PasswordResetToken
 
 __all__ = [
     "User",
@@ -21,7 +21,7 @@ __all__ = [
     "Membership",
     "RoleAssignment",
     "Device",
-    "Session",
+    "DjangoSessionMeta",
     "MFADevice",
     "PasswordResetToken",
 ]

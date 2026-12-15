@@ -1,8 +1,6 @@
+# apps/iam/services/hierarchy.py
 """
-Parcours de la hiérarchie des organisations.
-
-Utilise des requêtes récursives (CTE) pour résoudre les lignées parentales 
-et la descendance des organisations.
+Parcours structurel de la hiérarchie des organisations.
 """
 
 from __future__ import annotations
@@ -22,12 +20,16 @@ _JOIN_CONDITION: dict[str, str] = {
 
 
 def _walk(organization_id: uuid.UUID, *, direction: Literal["up", "down"]) -> list[uuid.UUID]:
+    """
+    Exécute la CTE récursive de parcours structurel.
+    Ne filtre sur aucun état : retourne le sous-graphe complet (actifs, suspendus, archivés).
+    """
     join_condition = _JOIN_CONDITION[direction]
     query = f"""
         WITH RECURSIVE chain AS (
-            SELECT id, parent_id, 0 AS steps
-            FROM organizations
-            WHERE id = %s
+            SELECT o.id, o.parent_id, 0 AS steps
+            FROM organizations o
+            WHERE o.id = %s
 
             UNION ALL
 
@@ -45,16 +47,21 @@ def _walk(organization_id: uuid.UUID, *, direction: Literal["up", "down"]) -> li
 
 def lineage_of(organization_id: uuid.UUID) -> list[uuid.UUID]:
     """
-    Retourne la liste des ancêtres `[racine, ..., organization_id]` de haut en bas,
-    en incluant l'organisation cible elle-même.
+    Remonte le graphe et retourne `[racine, ..., parent, organization_id]`
     """
-    ids = _walk(organization_id, direction="up")
-    return list(reversed(ids))
+    return list(reversed(_walk(organization_id, direction="up")))
+
+
+def ancestors_of(organization_id: uuid.UUID) -> list[uuid.UUID]:
+    """
+    Remonte le graphe et retourne les ancêtres stricts `[racine, ..., parent]`
+    """
+    return list(reversed(_walk(organization_id, direction="up")[1:]))
 
 
 def descendants_of(organization_id: uuid.UUID) -> list[uuid.UUID]:
     """
-    Retourne l'ensemble du sous-arbre en partant de `organization_id` (inclus).
-    Utile pour appliquer des filtres transversaux sur une agence et ses sous-entités.
+    Descend le graphe et retourne le sous-arbre complet en partant de
+    `organization_id` (incluse).
     """
     return _walk(organization_id, direction="down")

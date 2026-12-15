@@ -20,9 +20,9 @@ from apps.iam.models import (
     Permission,
     Role,
     RoleAssignment,
-    Session,
     User,
 )
+from apps.iam.models.session import DjangoSessionMeta
 
 logger = logging.getLogger(__name__)
 
@@ -204,12 +204,46 @@ class DeviceAdmin(admin.ModelAdmin):
     raw_id_fields = ("user",)
 
 
-@admin.register(Session)
+@admin.register(DjangoSessionMeta)
 class SessionAdmin(admin.ModelAdmin):
-    list_display = ("id", "user", "device", "ip_address", "expires_at", "is_active")
-    search_fields = ("user__email", "user__phone", "ip_address")
+    list_display = (
+        "session_key",
+        "user",
+        "device",
+        "ip_address",
+        "platform",
+        "created_at",
+        "last_activity_at",
+        "expires_at",
+    )
+    search_fields = (
+        "session_key",
+        "user__email",
+        "user__phone",
+        "device__device_identifier",
+        "ip_address",
+    )
     raw_id_fields = ("user", "device")
-    readonly_fields = ("token_hash", "created_at", "last_activity_at")
+    readonly_fields = (
+        "session_key",
+        "user",
+        "device",
+        "ip_address",
+        "user_agent",
+        "platform",
+        "created_at",
+        "last_activity_at",
+        "expires_at",
+    )
+
+    def has_add_permission(self, request) -> bool:
+        return False
+
+    def has_change_permission(self, request, obj=None) -> bool:
+        return False
+
+    def has_delete_permission(self, request, obj=None) -> bool:
+        return False
 
 
 @admin.register(MFADevice)

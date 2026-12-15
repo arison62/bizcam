@@ -1,31 +1,24 @@
+# configs/urls.py
 """
 URL configuration for bizcam project.
-
-The `urlpatterns` list routes URLs to views. For more information please see:
-    https://docs.djangoproject.com/en/6.0/topics/http/urls/
-Examples:
-Function views
-    1. Add an import:  from my_app import views
-    2. Add a URL to urlpatterns:  path('', views.home, name='home')
-Class-based views
-    1. Add an import:  from other_app.views import Home
-    2. Add a URL to urlpatterns:  path('', Home.as_view(), name='home')
-Including another URLconf
-    1. Import the include() function: from django.urls import include, path
-    2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
+https://docs.djangoproject.com/en/6.0/topics/http/urls/
 """
+from django.conf import settings
 from django.contrib import admin
-from django.urls import path, include
-from apps.iam.views import index
+from django.urls import include, path
+
 from apps.core.api.api import api
-from apps.iam.api.auth import router as auth_router
+from apps.iam.api.routers import register_iam_routers
+from apps.iam.views import index
 
-api.add_router('auth', auth_router)
-
+# Enregistre tous les routeurs IAM (préfixes définis dans apps/iam/api/routers/__init__.py).
+register_iam_routers(api)
 
 urlpatterns = [
-    path('admin/', admin.site.urls),
-    path('api/', api.urls),
-     path('', index, name='home'), # type: ignore
-     path('__debug__/', include('debug_toolbar.urls')),
+    path("admin/", admin.site.urls),
+    path("api/v1/", api.urls),
+    path("", index, name="home"),  # type: ignore
 ]
+
+if settings.DEBUG:
+    urlpatterns += [path("__debug__/", include("debug_toolbar.urls"))]

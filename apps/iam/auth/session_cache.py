@@ -1,120 +1,106 @@
+# apps/iam/auth/session_cache.py
 """
-Couche de cache (cache-aside) pour les sessions[cite: 5].
+Cache du périmètre organisationnel de l'utilisateur (`OrganizationContextCache`) :
+- Organisation active sélectionnée (`iam:v1:user_active_org:{user_id}`)
+- Ensemble des organisations accessibles via `RoleAssignment` (`iam:v1:user_orgs:{user_id}`)
 
-Règles de cohérence :
-- Les sessions valides sont mises en cache pour une durée maximale de `POSITIVE_TTL` ou de leur durée de vie restante[cite: 5].
-- Un marqueur `:revoked` est utilisé lors d'une invalidation pour bloquer les lectures 
-  simultanées en base qui tenteraient de remettre en cache une session fraîchement révoquée[cite: 5].
+Important :
+- Ce module NE met PAS en cache l'état d'authentification des sessions.
+  La validité des sessions, de l'utilisateur et de l'appareil est portée exclusivement par
+  `django.contrib.sessions` (`SessionStore`) et `DjangoSessionMeta` dans `session_lifecycle.py`.
+- L'instance exportée conserve l'alias `session_cache` (en plus de `org_context_cache`)
+  pour la compatibilité des imports dans `organization.py`, `role.py`, `user.py` et `middleware.py`.
 """
 
 from __future__ import annotations
 
-import json
+import logging
 import uuid
-from dataclasses import dataclass
+from typing import Iterable, Optional
 
 from django.conf import settings
 from django.core.cache import cache
-from django.utils import timezone
 
-from apps.iam.models import User
+logger = logging.getLogger("app.iam.org_cache")
 
-
-_CACHE_CONF = settings.SESSION_CACHE
-POSITIVE_TTL = _CACHE_CONF["POSITIVE_TTL"]
-NEGATIVE_TTL = _CACHE_CONF["NEGATIVE_TTL"]
-_REVOKED_MARKER_TTL = POSITIVE_TTL
-_CACHE_VERSION = _CACHE_CONF["VERSION"]
-
-_NEGATIVE = "invalid"
-MISS = object()
+DEFAULT_ACCESSIBLE_ORGS_TTL_SECONDS = 300
+ACTIVE_ORG_TTL_SECONDS = 7 * 24 * 3600
 
 
-def _key(session_id) -> str:
-    return f"iam:session:{_CACHE_VERSION}:{session_id}"
+class OrganizationContextCache:
+    """Gestionnaire de cache pour l'organisation active et les organisations accessibles d'un utilisateur."""
+
+    @staticmethod
+    def _cfg() -> tuple[int, str]:
+        cfg = getattr(settings, "IAM_ORG_CACHE", None) or getattr(settings, "SESSION_CACHE", {})
+        pos_ttl = int(cfg.get("POSITIVE_TTL", DEFAULT_ACCESSIBLE_ORGS_TTL_SECONDS))
+        version = str(cfg.get("VERSION", "v1"))
+        return pos_ttl, version
+
+    def _user_active_org_key(self, user_id: uuid.UUID) -> str:
+        _, version = self._cfg()
+        return f"iam:{version}:user_active_org:{user_id}"
+
+    def _user_accessible_orgs_key(self, user_id: uuid.UUID) -> str:
+        _, version = self._cfg()
+        return f"iam:{version}:user_orgs:{user_id}"
+
+    def get_user_active_organization_id(self, user_id: uuid.UUID) -> Optional[uuid.UUID]:
+        raw = cache.get(self._user_active_org_key(user_id))
+        if not raw:
+            return None
+        try:
+            return uuid.UUID(str(raw))
+        except ValueError:
+            cache.delete(self._user_active_org_key(user_id))
+            return None
+
+    def set_user_active_organization_id(
+        self,
+        *,
+        user_id: uuid.UUID,
+        organization_id: Optional[uuid.UUID],
+    ) -> None:
+        key = self._user_active_org_key(user_id)
+        if organization_id is None:
+            cache.delete(key)
+        else:
+            cache.set(key, str(organization_id), timeout=ACTIVE_ORG_TTL_SECONDS)
+
+    def get_cached_accessible_org_ids(self, user_id: uuid.UUID) -> Optional[set[uuid.UUID]]:
+        """Retourne l'ensemble des `organization_id` où l'utilisateur possède un `RoleAssignment` actif."""
+        raw = cache.get(self._user_accessible_orgs_key(user_id))
+        if raw is None:
+            return None
+        try:
+            return {uuid.UUID(str(val)) for val in raw}
+        except (ValueError, TypeError):
+            cache.delete(self._user_accessible_orgs_key(user_id))
+            return None
+
+    def set_cached_accessible_org_ids(
+        self,
+        user_id: uuid.UUID,
+        org_ids: set[uuid.UUID] | list[uuid.UUID],
+    ) -> None:
+        """Met en cache la liste des UUIDs d'organisations accessibles par l'utilisateur."""
+        pos_ttl, _ = self._cfg()
+        cache.set(
+            self._user_accessible_orgs_key(user_id),
+            [str(oid) for oid in org_ids],
+            timeout=pos_ttl,
+        )
+
+    def clear_user_accessible_orgs(self, user_id: uuid.UUID) -> None:
+        """Invalide le cache des organisations accessibles d'un utilisateur."""
+        cache.delete(self._user_accessible_orgs_key(user_id))
+
+    def clear_users_accessible_orgs(self, user_ids: Iterable[uuid.UUID]) -> None:
+        """Invalide en lot le cache des organisations accessibles de plusieurs utilisateurs."""
+        keys = [self._user_accessible_orgs_key(uid) for uid in set(user_ids)]
+        if keys:
+            cache.delete_many(keys)
 
 
-def _revoked_key(session_id) -> str:
-    return f"iam:session:{_CACHE_VERSION}:{session_id}:revoked"
-
-
-@dataclass(frozen=True, slots=True)
-class CachedUser:
-    """Projection en lecture seule (optimisation mémoire)[cite: 5]."""
-    id: uuid.UUID
-    email: str | None
-    phone: str | None
-    first_name: str | None
-    last_name: str | None
-    is_active: bool
-    is_superuser: bool
-
-
-@dataclass(frozen=True, slots=True)
-class CachedSession:
-    id: uuid.UUID
-    user: CachedUser
-
-
-def get(session_id):
-    raw = cache.get(_key(session_id))
-    if raw is None:
-        return MISS
-    if raw == _NEGATIVE:
-        return None
-
-    payload = json.loads(raw)
-    u = payload["user"]
-    return CachedSession(
-        id=uuid.UUID(payload["id"]),
-        user=CachedUser(
-            id=uuid.UUID(u["id"]),
-            email=u.get("email"),
-            phone=u.get("phone"),
-            first_name=u.get("first_name"),
-            last_name=u.get("last_name"),
-            is_active=u["is_active"],
-            is_superuser=u["is_superuser"],
-        ),
-    )
-
-
-def set_valid(session, *, ttl: int = POSITIVE_TTL) -> None:
-    if cache.get(_revoked_key(session.id)) is not None:
-        return  # La session a été révoquée pendant la lecture en base[cite: 5]
-
-    remaining = (session.expires_at - timezone.now()).total_seconds()
-    effective_ttl = min(ttl, int(remaining))
-    if effective_ttl <= 0:
-        return
-
-    user = session.user
-    payload = json.dumps({
-        "id": str(session.id),
-        "user": {
-            "id": str(user.id),
-            "email": user.email,
-            "phone": user.phone,
-            "first_name": user.first_name,
-            "last_name": user.last_name,
-            "is_active": user.is_active,
-            "is_superuser": user.is_superuser,
-        },
-    })
-    cache.set(_key(session.id), payload, effective_ttl)
-
-
-def set_invalid(session_id, *, ttl: int = NEGATIVE_TTL) -> None:
-    cache.set(_key(session_id), _NEGATIVE, ttl)
-
-
-def invalidate(session_id) -> None:
-    cache.delete(_key(session_id))
-    cache.set(_revoked_key(session_id), "1", _REVOKED_MARKER_TTL)
-
-
-def invalidate_many(session_ids) -> None:
-    ids = list(session_ids)
-    cache.delete_many([_key(sid) for sid in ids])
-    for sid in ids:
-        cache.set(_revoked_key(sid), "1", _REVOKED_MARKER_TTL)
+org_context_cache = OrganizationContextCache()
+session_cache = org_context_cache

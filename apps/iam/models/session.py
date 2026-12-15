@@ -1,5 +1,9 @@
 # apps/iam/models/session.py
-"""Modèles pour les sessions, périphériques, MFA et jetons de réinitialisation."""
+"""
+Modèles pour l'index secondaire des sessions Django (`DjangoSessionMeta`),
+les périphériques (`Device`), le MFA (`MFADevice`) et les jetons de réinitialisation (`PasswordResetToken`).
+La seule source de vérité d'authentification est `django_session` (`django.contrib.sessions`).
+"""
 
 from __future__ import annotations
 
@@ -16,7 +20,7 @@ logger = logging.getLogger(__name__)
 
 
 class Device(BizcamCreatedModel):
-    """Périphérique logique regroupant des sessions."""
+    """Périphérique logique regroupant des sessions (identifié par `X-Device-Id` UUID)."""
 
     user = models.ForeignKey(
         User, on_delete=models.CASCADE, related_name="devices", db_column="user_id"
@@ -45,40 +49,55 @@ class Device(BizcamCreatedModel):
         return self.revoked_at is not None
 
 
-class Session(models.Model):
-    """Session d'application liée à un jeton de rafraîchissement (JWT)."""
+class DjangoSessionMeta(models.Model):
+    """
+    Index secondaire (sidecar) de `django_session`.
+    Permet les requêtes par utilisateur/appareil et l'application des quotas de connexion.
+    La seule source de vérité d'authentification reste `django_session`.
+    """
 
-    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    session_key = models.CharField(max_length=40, primary_key=True)
     user = models.ForeignKey(
-        User, on_delete=models.CASCADE, related_name="sessions", db_column="user_id"
+        User,
+        on_delete=models.CASCADE,
+        related_name="session_meta",
+        db_column="user_id",
     )
     device = models.ForeignKey(
         Device,
-        on_delete=models.SET_NULL,
         null=True,
         blank=True,
-        related_name="sessions",
+        on_delete=models.SET_NULL,
+        related_name="session_meta",
         db_column="device_id",
     )
-    token_hash = models.CharField(max_length=255)
     ip_address = models.GenericIPAddressField(null=True, blank=True)
     user_agent = models.TextField(null=True, blank=True)
-    created_at = models.DateTimeField(auto_now_add=True)
+    platform = models.CharField(max_length=50, null=True, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
     last_activity_at = models.DateTimeField(default=timezone.now)
     expires_at = models.DateTimeField()
-    revoked_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
-        db_table = "sessions"
+        db_table = "iam_session_meta"
         app_label = "iam"
-        indexes = [models.Index(fields=["user"], name="idx_sessions_user")]
+        indexes = [
+            models.Index(fields=["user", "expires_at"], name="idx_meta_user_exp"),
+            models.Index(fields=["device", "expires_at"], name="idx_meta_device_exp"),
+            models.Index(fields=["expires_at"], name="idx_meta_exp"),
+        ]
 
     def __str__(self) -> str:
-        return f"session {self.id} — user {self.user_id}"
+        return f"session_meta {self.session_key} — user {self.user_id}"
 
     @property
-    def is_active(self) -> bool:
-        return self.revoked_at is None and self.expires_at > timezone.now()
+    def id(self) -> uuid.UUID:
+        """Compatibilité directe avec `SessionDTO.id` / `SessionOut.id` (UUID)."""
+        return uuid.UUID(self.session_key)
+
+    @property
+    def device_identifier(self) -> str | None:
+        return self.device.device_identifier if self.device else None
 
 
 class MFADevice(BizcamCreatedModel):

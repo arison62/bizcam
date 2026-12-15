@@ -38,6 +38,7 @@ INSTALLED_APPS = [
     
     # Third-party
     'channels',
+    'pgtrigger',
     'debug_toolbar',
     'huey.contrib.djhuey',
     'django_vite',
@@ -65,7 +66,7 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 
     # BizCam Context & Security
-    "apps.iam.middleware.IAMSessionRevocationMiddleware",
+    "apps.iam.middleware.IAMSessionMiddleware",
     "apps.iam.middleware.UserContextMiddleware",
     "apps.iam.middleware.OrganizationContextMiddleware",
 ]
@@ -138,11 +139,11 @@ NINJA_JWT = {
 # BACKGROUND TASKS & WEBSOCKETS (HUEY & CHANNELS)
 # ==============================================================================
 HUEY = {
-    'huey_class': 'huey.PriorityRedisHuey',
+    'huey_class': 'huey.RedisHuey',
     'name': 'huey',
     'results': True,
     'store_none': False,
-    'immediate': DEBUG,
+    'immediate': False,
     'utc': True,
     'blocking': True,
     'url': env.str('REDIS_URL_HUEY'),
@@ -274,7 +275,7 @@ BIZCAM_FILE_ANTIVIRUS = {
 # LOGGING
 # ==============================================================================
 LOG_LEVEL = env.str('LOG_LEVEL', default='INFO').upper()
-LOG_FILE_PATH = env.str('LOG_FILE_PATH', default=None)
+LOG_FILE_PATH = env.str('LOG_FILE_PATH', default=None) # type: ignore
 
 formatter = 'simple' if DEBUG else 'verbose'
 handlers = ['console']
