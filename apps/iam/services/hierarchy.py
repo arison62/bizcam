@@ -23,6 +23,7 @@ def _walk(organization_id: uuid.UUID, *, direction: Literal["up", "down"]) -> li
     """
     Exécute la CTE récursive de parcours structurel.
     Ne filtre sur aucun état : retourne le sous-graphe complet (actifs, suspendus, archivés).
+    Normalise chaque identifiant en `uuid.UUID` (compatibilité PostgreSQL et SQLite).
     """
     join_condition = _JOIN_CONDITION[direction]
     query = f"""
@@ -42,26 +43,22 @@ def _walk(organization_id: uuid.UUID, *, direction: Literal["up", "down"]) -> li
     """
     with connection.cursor() as cursor:
         cursor.execute(query, [organization_id, _MAX_DEPTH])
-        return [row[0] for row in cursor.fetchall()]
+        return [
+            row[0] if isinstance(row[0], uuid.UUID) else uuid.UUID(str(row[0]))
+            for row in cursor.fetchall()
+        ]
 
 
 def lineage_of(organization_id: uuid.UUID) -> list[uuid.UUID]:
-    """
-    Remonte le graphe et retourne `[racine, ..., parent, organization_id]`
-    """
+    """Remonte le graphe et retourne `[racine, ..., parent, organization_id]`."""
     return list(reversed(_walk(organization_id, direction="up")))
 
 
 def ancestors_of(organization_id: uuid.UUID) -> list[uuid.UUID]:
-    """
-    Remonte le graphe et retourne les ancêtres stricts `[racine, ..., parent]`
-    """
+    """Remonte le graphe et retourne les ancêtres stricts `[racine, ..., parent]`."""
     return list(reversed(_walk(organization_id, direction="up")[1:]))
 
 
 def descendants_of(organization_id: uuid.UUID) -> list[uuid.UUID]:
-    """
-    Descend le graphe et retourne le sous-arbre complet en partant de
-    `organization_id` (incluse).
-    """
+    """Descend le graphe et retourne le sous-arbre complet en partant de `organization_id` (incluse)."""
     return _walk(organization_id, direction="down")

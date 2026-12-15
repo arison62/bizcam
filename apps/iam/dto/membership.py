@@ -29,13 +29,25 @@ class MembershipDTO(BaseDTO):
     updated_at: datetime
 
 
-class InviteMemberDTO(BaseDTO):
-    """Entrée pour inviter un utilisateur existant dans l'organisation courante ou cible."""
+from apps.iam.dto.user import UserDTO  # noqa: E402
 
-    user_id: uuid.UUID
+
+class MemberDTO(MembershipDTO):
+    """Membre d'organisation enrichi avec le détail de l'utilisateur (MB1 — T4)."""
+
+    user: UserDTO
+
+
+class InviteMemberDTO(BaseDTO):
+    """
+    Entrée pour inviter un utilisateur existant par `identifier` (email ou téléphone)
+    dans l'organisation courante ou cible (MB3 — T5, T13).
+    """
+
+    identifier: str = Field(min_length=3, max_length=255)
     organization_id: Optional[uuid.UUID] = None
     role_ids: List[uuid.UUID] = Field(min_length=1)
-    propagate: bool = True
+    propagate: bool = False
     expires_at: Optional[datetime] = None
 
     ip_address: Optional[str] = None

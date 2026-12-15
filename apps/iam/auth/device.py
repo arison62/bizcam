@@ -1,18 +1,18 @@
 # apps/iam/auth/device.py
 """
 Résolution et gestion des périphériques (`apps.iam.models.Device`)
-basée sur `user_id` et `device_id` (sans couplage à l'instance `User`).
+basée sur `user_id` et `X-Device-Id` (UUID obligatoire, sans fallback User-Agent).
 """
 
 from __future__ import annotations
 
-import hashlib
 import uuid
 from typing import Optional
 
 from django.db.models import QuerySet
 from django.utils import timezone
 
+from apps.core.exceptions import ValidationError as BusinessValidationError
 from apps.iam.auth import session_lifecycle
 from apps.iam.models.session import Device
 
@@ -35,6 +35,22 @@ def _extract_platform(user_agent_str: str | None) -> str:
     return "Unknown"
 
 
+def validate_device_identifier(device_identifier: str | None) -> str:
+    """Valide et normalise `X-Device-Id` en UUID canonique (sinon HTTP 422)."""
+    if not device_identifier or not device_identifier.strip():
+        raise BusinessValidationError(
+            "L'en-tête X-Device-Id est obligatoire.",
+            details={"X-Device-Id": ["Cet en-tête est requis (UUID)."]},
+        )
+    try:
+        return str(uuid.UUID(device_identifier.strip()))
+    except ValueError as exc:
+        raise BusinessValidationError(
+            "L'en-tête X-Device-Id doit être un UUID valide.",
+            details={"X-Device-Id": ["Format UUID invalide."]},
+        ) from exc
+
+
 def resolve_device(
     user_id: uuid.UUID,
     device_identifier: str | None,
@@ -42,14 +58,10 @@ def resolve_device(
     user_agent_str: str | None = None,
 ) -> Device:
     """
-    Résout ou crée le `Device` rattaché à `user_id`.
+    Résout ou crée le `Device` rattaché à `user_id` à partir d'un UUID `X-Device-Id` valide.
     N'exécute un `UPDATE` SQL que lorsque l'appareil existait déjà (`not created`).
     """
-    if not device_identifier:
-        if user_agent_str:
-            device_identifier = hashlib.sha256(user_agent_str.encode("utf-8")).hexdigest()[:32]
-        else:
-            device_identifier = f"default-{str(user_id)[:8]}"
+    normalized_id = validate_device_identifier(device_identifier)
 
     final_platform = _extract_platform(user_agent_str)
     if final_platform == "Unknown" and platform:
@@ -58,7 +70,7 @@ def resolve_device(
     now = timezone.now()
     device, created = Device.objects.get_or_create(
         user_id=user_id,
-        device_identifier=device_identifier,
+        device_identifier=normalized_id,
         defaults={
             "platform": final_platform,
             "last_seen_at": now,

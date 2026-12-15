@@ -5,8 +5,8 @@ et `DjangoSessionMeta` :
 1. Aucun état utilisateur figé en session : `user` (`is_active`, `is_superuser`, `password` via
    `HASH_SESSION_KEY`) et `device` (`revoked_at`) sont systématiquement vérifiés à la résolution
    et au renouvellement (`resolve_session` & `verify_session_for_refresh`).
-2. Aucune session `django_session` orpheline : toute session absente de `DjangoSessionMeta`
-   (ou dont l'appareil est révoqué / le hash de mot de passe a changé) est immédiatement purgée.
+2. Quotas concurrents (`IAM_SESSION_LIMITS`) exécutés sous verrou transactionnel PostgreSQL
+   (`pg_advisory_xact_lock`) avec stratégie `EVICT_OLDEST` (LRU) ou `REJECT` (409).
 3. Compatible avec tous les moteurs `SESSION_ENGINE` (`db`, `cached_db`, `cache`).
 """
 
@@ -22,15 +22,24 @@ from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY, HASH_SESSION_KEY, SESSION_KEY
 from django.contrib.sessions.backends.base import SessionBase
 from django.contrib.sessions.backends.db import SessionStore as DBSessionStore
+from django.db import connection, transaction
 from django.db.models import Count, Q, QuerySet
 from django.utils import timezone
 from django.utils.crypto import constant_time_compare
 
+from apps.core.exceptions import ConflictError, PermissionDeniedError
 from apps.iam.auth.tokens import hash_refresh
 from apps.iam.models.session import Device, DjangoSessionMeta
 from apps.iam.models.user import User
 
 ACTIVITY_THROTTLE_SECONDS = 300
+
+DEFAULT_SESSION_LIMITS = {
+    "MAX_SESSIONS_PER_USER": 10,
+    "MAX_SESSIONS_PER_DEVICE": 3,
+    "MAX_DEVICES_PER_USER": 5,
+    "OVERFLOW_STRATEGY": "EVICT_OLDEST",
+}
 
 
 def get_session_store_class() -> Type[SessionBase]:
@@ -89,11 +98,99 @@ def _session_lifetime() -> timedelta:
     return timedelta(seconds=age_seconds)
 
 
+def _acquire_user_session_lock(user_id: uuid.UUID) -> None:
+    """Verrou transactionnel PostgreSQL pour sérialiser l'application des quotas par utilisateur."""
+    if connection.vendor != "postgresql":
+        return
+    with connection.cursor() as cursor:
+        cursor.execute(
+            "SELECT pg_advisory_xact_lock(hashtext(%s))",
+            [f"iam:session_limit:{user_id}"],
+        )
+
+
+def _enforce_session_limits(user_id: uuid.UUID, device_id: uuid.UUID) -> None:
+    """
+    Applique les quotas `IAM_SESSION_LIMITS` avant création d'une nouvelle session.
+    Stratégies : `EVICT_OLDEST` (évince par `last_activity_at` croissant) ou `REJECT` (409).
+    """
+    cfg = {**DEFAULT_SESSION_LIMITS, **getattr(settings, "IAM_SESSION_LIMITS", {})}
+    max_per_user = cfg.get("MAX_SESSIONS_PER_USER")
+    max_per_device = cfg.get("MAX_SESSIONS_PER_DEVICE")
+    max_devices = cfg.get("MAX_DEVICES_PER_USER")
+    strategy = str(cfg.get("OVERFLOW_STRATEGY", "EVICT_OLDEST")).upper()
+
+    if not any(v and v > 0 for v in (max_per_user, max_per_device, max_devices)):
+        return
+
+    _acquire_user_session_lock(user_id)
+
+    active_rows = list(
+        get_active_sessions_by_user_id(user_id)
+        .order_by("last_activity_at")
+        .values("session_key", "device_id", "last_activity_at")
+    )
+    evict_keys: set[str] = set()
+
+    def _evict_or_reject(keys: list[str], reason: str) -> None:
+        if strategy == "REJECT":
+            raise ConflictError(reason)
+        evict_keys.update(keys)
+
+    # 1. Quota par appareil
+    if max_per_device and max_per_device > 0:
+        dev_rows = [r for r in active_rows if r["device_id"] == device_id]
+        overflow = len(dev_rows) - max_per_device + 1
+        if overflow > 0:
+            _evict_or_reject(
+                [r["session_key"] for r in dev_rows[:overflow]],
+                "Nombre maximal de sessions atteint pour cet appareil.",
+            )
+
+    # 2. Quota d'appareils distincts par utilisateur
+    if max_devices and max_devices > 0:
+        remaining = [r for r in active_rows if r["session_key"] not in evict_keys]
+        device_last_seen: dict[uuid.UUID, object] = {}
+        for r in remaining:
+            did = r["device_id"]
+            if did is not None:
+                device_last_seen[did] = r["last_activity_at"]
+        if device_id not in device_last_seen and len(device_last_seen) >= max_devices:
+            overflow_devices = len(device_last_seen) - max_devices + 1
+            oldest_devices = [
+                did
+                for did, _ in sorted(device_last_seen.items(), key=lambda item: item[1])[
+                    :overflow_devices
+                ]
+            ]
+            keys_to_evict = [
+                r["session_key"] for r in remaining if r["device_id"] in oldest_devices
+            ]
+            _evict_or_reject(
+                keys_to_evict,
+                "Nombre maximal d'appareils connectés atteint pour ce compte.",
+            )
+
+    # 3. Quota global de sessions par utilisateur
+    if max_per_user and max_per_user > 0:
+        remaining = [r for r in active_rows if r["session_key"] not in evict_keys]
+        overflow = len(remaining) - max_per_user + 1
+        if overflow > 0:
+            _evict_or_reject(
+                [r["session_key"] for r in remaining[:overflow]],
+                "Nombre maximal de sessions actives atteint pour ce compte.",
+            )
+
+    for key in list(evict_keys):
+        purge_session(key)
+
+
 # ==============================================================================
-# 1. Création & Résolution stricte (`SessionStore` + `DjangoSessionMeta`)
+# 1. Création, Mise à jour & Résolution stricte (`SessionStore` + `DjangoSessionMeta`)
 # ==============================================================================
 
 
+@transaction.atomic
 def create_session(
     *,
     user: User,
@@ -104,10 +201,11 @@ def create_session(
     session_id: Optional[uuid.UUID] = None,
 ) -> DjangoSessionMeta:
     """
-    Crée la session dans `SessionStore` et son entrée obligatoire dans `DjangoSessionMeta`.
-    Ne stocke aucun attribut de privilège (`is_superuser`, `is_active`) figé dans la session :
-    seul l'identifiant, le `HASH_SESSION_KEY`, l'appareil et le hash du refresh token y figurent.
+    Applique les quotas concurrents, puis crée la session dans `SessionStore`
+    et son entrée dans `DjangoSessionMeta`.
     """
+    _enforce_session_limits(user.id, device.id)
+
     now = timezone.now()
     expires_at = now + _session_lifetime()
     sid = (session_id or uuid.uuid4()).hex
@@ -138,22 +236,35 @@ def create_session(
         raise
 
 
+def update_session_auth_hash(raw_sid: str | uuid.UUID, user: User) -> bool:
+    """
+    Met à jour `HASH_SESSION_KEY` dans le `SessionStore` de la session courante
+    après un changement de mot de passe afin d'éviter sa purge à la requête suivante.
+    """
+    try:
+        sid = normalize_sid(raw_sid)
+    except (ValueError, TypeError):
+        return False
+
+    store = get_session_store(session_key=sid)
+    data = store.load()
+    if not data:
+        return False
+
+    store[HASH_SESSION_KEY] = user.get_session_auth_hash()
+    store.save()
+    return True
+
+
 def _validate_store_and_meta(
     sid: str,
     *,
     force_touch: bool = False,
-) -> Optional[ tuple[SessionBase, dict, DjangoSessionMeta] ]:
+) -> Optional[tuple[SessionBase, dict, DjangoSessionMeta]]:
     """
-    Valide conjointement :
-    1. L'existence et la non-expiration de la session dans `SessionStore(sid).load()`.
-    2. L'existence et la non-expiration de l'entrée `DjangoSessionMeta` correspondante
-       (avec `select_related("user", "device")` en 1 seule requête indexée sur la PK `session_key`).
-    3. L'état actif de l'utilisateur (`user.is_active`) et la validité constante de `HASH_SESSION_KEY`
-       (`user.get_session_auth_hash()`), garantissant que tout changement de mot de passe ou
-       modification de `is_active` / `is_superuser` est immédiatement pris en compte.
-    4. La non-révocation de l'appareil (`device.revoked_at is None`).
-
-    Toute incohérence ou session orpheline entraîne `purge_session(sid)` immédiat.
+    Valide conjointement `SessionStore(sid)`, `DjangoSessionMeta`, `user.is_active`,
+    `HASH_SESSION_KEY` (temps constant) et la non-révocation du `Device`.
+    Toute incohérence entraîne `purge_session(sid)` immédiat.
     """
     store = get_session_store(session_key=sid)
     data = store.load()
@@ -179,7 +290,6 @@ def _validate_store_and_meta(
         .first()
     )
     if meta is None:
-        # Session Django orpheline ou expirée côté index : on purge immédiatement le store
         store.delete()
         return None
 
@@ -188,13 +298,11 @@ def _validate_store_and_meta(
         purge_session(sid)
         return None
 
-    # Vérification systématique en temps constant du hash d'authentification (mot de passe)
     session_hash = str(data.get(HASH_SESSION_KEY) or "")
     if not session_hash or not constant_time_compare(session_hash, user.get_session_auth_hash()):
         purge_session(sid)
         return None
 
-    # Vérification systématique de la validité de l'appareil rattaché
     raw_did = data.get("iam_device_id")
     if raw_did:
         try:
@@ -211,7 +319,6 @@ def _validate_store_and_meta(
             purge_session(sid)
             return None
 
-    # Mise à jour de `last_activity_at` (immédiate au refresh, espacée de 5 min en lecture)
     elapsed = (now - meta.last_activity_at).total_seconds()
     if force_touch or elapsed >= ACTIVITY_THROTTLE_SECONDS:
         DjangoSessionMeta.objects.filter(session_key=sid).update(last_activity_at=now)
@@ -221,11 +328,7 @@ def _validate_store_and_meta(
 
 
 def resolve_session(raw_sid: str | uuid.UUID) -> Optional[ResolvedSession]:
-    """
-    Résout et valide une session sur requête HTTP (accès Bearer ou session Web).
-    Garantit que `user` (frais), `HASH_SESSION_KEY`, `device` (non révoqué) et `DjangoSessionMeta`
-    sont tous valides.
-    """
+    """Résout et valide une session sur requête HTTP (accès Bearer ou session Web)."""
     try:
         sid = normalize_sid(raw_sid)
     except (ValueError, TypeError):
@@ -249,9 +352,8 @@ def verify_session_for_refresh(
     raw_sid: str | uuid.UUID,
 ) -> Optional[ResolvedSession]:
     """
-    Valide une session lors du renouvellement (`POST /auth/refresh`).
-    Applique exactement les mêmes contrôles d'intégrité que `resolve_session`, vérifie en plus
-    `iam_refresh_hash` en temps constant, et force la mise à jour de `last_activity_at`.
+    Valide une session lors du renouvellement (`POST /auth/refresh`), vérifie
+    `iam_refresh_hash` en temps constant et force la mise à jour de `last_activity_at`.
     """
     try:
         sid = normalize_sid(raw_sid)
@@ -284,16 +386,14 @@ def verify_session_for_refresh(
 
 def get_active_sessions_by_user_id(user_id: uuid.UUID) -> QuerySet[DjangoSessionMeta]:
     """
-    Retourne les sessions réellement actives d'un utilisateur :
-    - Si `SESSION_ENGINE` persiste dans `django_session` (`db` ou `cached_db`), joint
-      `DjangoSession.objects.filter(expire_date__gt=now)`.
-    - Si `SESSION_ENGINE` est purement en cache (`backends.cache`), vérifie `store.exists(k)`
-      et nettoie les métadonnées expirées.
+    Retourne les sessions réellement actives d'un utilisateur (non expirées,
+    appareil non révoqué, et présentes dans le backend `SESSION_ENGINE`).
     """
     now = timezone.now()
-    base_qs = DjangoSessionMeta.objects.select_related("device").filter(
-        user_id=user_id,
-        expires_at__gt=now,
+    base_qs = (
+        DjangoSessionMeta.objects.select_related("device")
+        .filter(user_id=user_id, expires_at__gt=now)
+        .filter(Q(device__isnull=True) | Q(device__revoked_at__isnull=True))
     )
 
     if _uses_db_session_table():
@@ -302,7 +402,6 @@ def get_active_sessions_by_user_id(user_id: uuid.UUID) -> QuerySet[DjangoSession
         active_keys = DjangoSession.objects.filter(expire_date__gt=now).values("session_key")
         return base_qs.filter(session_key__in=active_keys).order_by("-last_activity_at")
 
-    # Moteur de session sans table SQL (ex: django.contrib.sessions.backends.cache)
     candidate_keys = list(base_qs.values_list("session_key", flat=True))
     if not candidate_keys:
         return base_qs.none()
@@ -371,7 +470,7 @@ def revoke_session_by_id(
 ) -> Optional[uuid.UUID]:
     """
     Révoque une session par son ID.
-    Vérifie la propriété si `user_id` est fourni. Retourne le `user_id` propriétaire.
+    Vérifie la propriété si `user_id` est fourni (sinon `PermissionDeniedError`).
     """
     sid = normalize_sid(session_id)
     meta = DjangoSessionMeta.objects.filter(session_key=sid).values("user_id").first()
@@ -381,7 +480,9 @@ def revoke_session_by_id(
 
     owner_id: uuid.UUID = meta["user_id"]
     if user_id is not None and owner_id != user_id:
-        raise PermissionError("Vous ne pouvez pas révoquer la session d'un autre utilisateur.")
+        raise PermissionDeniedError(
+            "Vous ne pouvez pas révoquer la session d'un autre utilisateur."
+        )
 
     purge_session(sid)
     return owner_id
@@ -411,7 +512,7 @@ def revoke_sessions_by_device_id(
     user_id: Optional[uuid.UUID] = None,
 ) -> int:
     """Révoque un appareil et purge immédiatement toutes ses sessions actives."""
-    filters = {"id": device_id}
+    filters: dict[str, object] = {"id": device_id}
     if user_id is not None:
         filters["user_id"] = user_id
 

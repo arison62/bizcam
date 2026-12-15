@@ -108,8 +108,15 @@ def logout(request):
 @router.get("/sessions", auth=jwt_auth, response=PaginatedResponse[SessionOut])
 def list_sessions(request, q: Query[PaginationQuery]):
     """Liste paginée des sessions actives de l'utilisateur courant (A4)."""
+    session_row = getattr(request, "session_row", None)
+    current_sid = session_row.id if session_row is not None else None
     result = auth_service.get_sessions_by_user_id(request.auth.id, q.page, q.per_page)
-    return paginated(result, SessionOut, "Sessions actives récupérées.")
+    return paginated(
+        result,
+        SessionOut,
+        "Sessions actives récupérées.",
+        transform=lambda s: {**s.model_dump(), "is_current": s.id == current_sid},
+    )
 
 
 @router.delete("/sessions/{session_id}", auth=jwt_auth, response=MessageOnly)

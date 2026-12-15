@@ -1,14 +1,14 @@
 # apps/core/dtos.py
 """
 DTOs de base utilisant Pydantic.
-Tous les DTOs métier doivent hériter de `BaseDTO` pour garantir un contrat 
+Tous les DTOs métier doivent hériter de `BaseDTO` pour garantir un contrat
 cohérent de conversion depuis l'ORM Django.
 """
 
 from __future__ import annotations
 
 import logging
-from typing import Generic, List, Optional, Type, TypeVar
+from typing import Generic, List, Optional, Type, TypeVar, overload
 
 from django.db.models import Model, QuerySet
 from pydantic import BaseModel, ConfigDict
@@ -29,6 +29,14 @@ class BaseDTO(BaseModel):
         populate_by_name=True,
         str_strip_whitespace=True,
     )
+
+    @overload
+    @classmethod
+    def from_model(cls: Type[T], instance: Model) -> T: ...
+
+    @overload
+    @classmethod
+    def from_model(cls: Type[T], instance: None) -> None: ...
 
     @classmethod
     def from_model(cls: Type[T], instance: Optional[Model]) -> Optional[T]:

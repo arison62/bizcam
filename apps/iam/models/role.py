@@ -6,6 +6,7 @@ from __future__ import annotations
 import logging
 
 from django.db import models
+from django.db.models import Q
 
 from apps.core.models import BizcamBaseModel
 from apps.iam.models.organization import Organization
@@ -32,8 +33,12 @@ class Role(BizcamBaseModel):
     is_system = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     created_by = models.ForeignKey(
-        User, null=True, blank=True, on_delete=models.SET_NULL,
-        related_name="+", db_column="created_by",
+        User,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+        db_column="created_by",
     )
     permissions = models.ManyToManyField(
         Permission, related_name="roles", through="RolePermission", blank=True
@@ -44,7 +49,13 @@ class Role(BizcamBaseModel):
         app_label = "iam"
         constraints = [
             models.UniqueConstraint(
-                fields=["organization", "name"], name="uq_roles_organization_name"
+                fields=["organization", "name"],
+                name="uq_roles_organization_name",
+            ),
+            models.UniqueConstraint(
+                fields=["name"],
+                condition=Q(organization__isnull=True),
+                name="uq_roles_global_name",
             ),
         ]
         indexes = [

@@ -15,18 +15,17 @@ from typing import Optional
 
 from django.contrib.auth import authenticate
 from django.db import transaction
-from django.http import Http404
-from ninja.errors import AuthenticationError, AuthorizationError
+from ninja.errors import AuthenticationError
 
 from apps.core.audit.services import audit_service
 from apps.core.context import set_current_organization_id
 from apps.core.dtos import PaginatedResult
-from apps.core.exceptions import NotFoundError, ValidationError as BusinessValidationError
+from apps.core.exceptions import NotFoundError, PermissionDeniedError
 from apps.core.pagination import paginate_queryset
 from apps.iam.auth import device as device_service
 from apps.iam.auth import session_lifecycle
-from apps.iam.auth.tokens import decode_refresh, generate_token_pair
-from apps.iam.dto.auth import AuthUserDTO, DeviceDTO, LoginResultDTO, SessionDTO, UserDTO
+from apps.iam.auth.tokens import decode_refresh, generate_access_token, generate_token_pair
+from apps.iam.dto.auth import AuthUserDTO, DeviceDTO, LoginResultDTO, SessionDTO
 from apps.iam.models import User
 from apps.iam.models.session import Device
 from apps.iam.services.organization import OrganizationService
@@ -48,18 +47,7 @@ class AuthService:
         platform: str | None = None,
     ) -> LoginResultDTO:
         # 1. Validation stricte de l'en-tête X-Device-Id (UUID obligatoire -> HTTP 422 sinon)
-        if not device_identifier or not device_identifier.strip():
-            raise BusinessValidationError(
-                "L'en-tête X-Device-Id est obligatoire.",
-                details={"X-Device-Id": ["Cet en-tête est requis (UUID)."]},
-            )
-        try:
-            normalized_device_id = str(uuid.UUID(device_identifier.strip()))
-        except ValueError as exc:
-            raise BusinessValidationError(
-                "L'en-tête X-Device-Id doit être un UUID valide.",
-                details={"X-Device-Id": ["Format UUID invalide."]},
-            ) from exc
+        normalized_device_id = device_service.validate_device_identifier(device_identifier)
 
         # 2. Authentification des identifiants
         user = authenticate(request=request, username=identifier, password=password)
@@ -134,8 +122,7 @@ class AuthService:
                 message="Session révoquée, expirée, ou utilisateur inactif."
             )
 
-        access_token, _ = generate_token_pair(resolved.user, resolved.id)
-        return access_token
+        return generate_access_token(resolved.user, resolved.id)
 
     # ==========================================================================
     # Gestion des Sessions (par `user_id` et `session_id`)
@@ -162,24 +149,19 @@ class AuthService:
     ) -> None:
         """
         Révoque une session par son `session_id`.
-        - Si `user_id` est fourni, vérifie que la session appartient à cet utilisateur (sinon 403)
-          et lève 404 si elle n'existe pas.
+        - Si `user_id` est fourni, vérifie la propriété (`PermissionDeniedError` 403 sinon)
+          et lève `NotFoundError` (404) si elle n'existe pas (hors logout).
         - Si `is_logout=True`, journalise `LOGOUT_SUCCESS` au lieu de `SESSION_REVOKED`.
         """
-        try:
-            target_user_id = session_lifecycle.revoke_session_by_id(
-                session_id,
-                user_id=user_id,
-            )
-        except PermissionError as exc:
-            raise AuthorizationError(
-                message="Vous ne pouvez pas révoquer la session d'un autre utilisateur."
-            ) from exc
+        target_user_id = session_lifecycle.revoke_session_by_id(
+            session_id,
+            user_id=user_id,
+        )
 
         if target_user_id is None:
             if is_logout:
                 return
-            raise Http404("Session introuvable.")
+            raise NotFoundError("Session introuvable.")
 
         if is_logout:
             audit_service.log_security_event(
@@ -239,15 +221,15 @@ class AuthService:
     ) -> int:
         """
         Révoque un appareil appartenant à `user_id` et purge toutes ses sessions actives.
-        Lève `AuthorizationError` (403) si l'appareil appartient à un autre utilisateur,
+        Lève `PermissionDeniedError` (403) si l'appareil appartient à un autre utilisateur,
         ou `NotFoundError` (404) s'il n'existe pas.
         """
         row = Device.objects.filter(id=device_id).values("user_id").first()
         if row is None:
             raise NotFoundError("Appareil introuvable.")
         if row["user_id"] != user_id:
-            raise AuthorizationError(
-                message="Vous ne pouvez pas révoquer l'appareil d'un autre utilisateur."
+            raise PermissionDeniedError(
+                "Vous ne pouvez pas révoquer l'appareil d'un autre utilisateur."
             )
 
         revoked_sessions = session_lifecycle.revoke_sessions_by_device_id(

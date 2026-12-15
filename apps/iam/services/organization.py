@@ -237,8 +237,9 @@ class OrganizationService:
             organization_id=target_org.id,
         )
         if request is not None:
-            request.organization_id = target_org.id
-            if hasattr(request, "session"):
+            request.organization_id = target_org.id  # type: ignore[attr-defined]
+            has_bearer = request.headers.get("Authorization", "").startswith("Bearer ")
+            if not has_bearer and hasattr(request, "session"):
                 request.session[SESSION_ORG_KEY] = str(target_org.id)
 
         return OrganizationDTO.from_model(target_org)
@@ -296,10 +297,16 @@ class OrganizationService:
         if get_current_organization_id() is None:
             set_current_organization_id(org.id)
         if created_by is not None:
-            session_cache.clear_user_accessible_orgs(created_by.id)
-            session_cache.set_user_active_organization_id(
-                user_id=created_by.id,
-                organization_id=org.id,
+            creator_id = created_by.id
+            created_org_id = org.id
+            transaction.on_commit(
+                lambda: (
+                    session_cache.clear_user_accessible_orgs(creator_id),
+                    session_cache.set_user_active_organization_id(
+                        user_id=creator_id,
+                        organization_id=created_org_id,
+                    ),
+                )
             )
 
         return org
@@ -354,10 +361,16 @@ class OrganizationService:
         )
 
         set_current_organization_id(org.id)
-        session_cache.clear_user_accessible_orgs(actor.id)
-        session_cache.set_user_active_organization_id(
-            user_id=actor.id,
-            organization_id=org.id,
+        actor_id = actor.id
+        new_org_id = org.id
+        transaction.on_commit(
+            lambda: (
+                session_cache.clear_user_accessible_orgs(actor_id),
+                session_cache.set_user_active_organization_id(
+                    user_id=actor_id,
+                    organization_id=new_org_id,
+                ),
+            )
         )
 
         return OrganizationDTO.from_model(org)
@@ -432,7 +445,10 @@ class OrganizationService:
         child.full_clean()
         child.save()
 
-        self._invalidate_tenant_accessible_orgs_cache(root_organization_id=parent.root_id)
+        root_id = parent.root_id
+        transaction.on_commit(
+            lambda: self._invalidate_tenant_accessible_orgs_cache(root_organization_id=root_id)
+        )
 
         dto = OrganizationDTO.from_model(child)
         audit_service.log_action(
@@ -529,11 +545,18 @@ class OrganizationService:
         user_agent: Optional[str] = None,
     ) -> OrganizationDTO:
         """Suspend explicitement une organisation (O5 — T16)."""
-        org = self.resolve_target_organization(actor=actor, organization_id=organization_id)
+        effective_id = organization_id or get_current_organization_id()
+        if effective_id is None:
+            raise PermissionDeniedError("Aucune organisation cible spécifiée.")
+
+        org = Organization.objects.filter(id=effective_id).first()
+        if org is None:
+            raise NotFoundError("Organisation introuvable.")
+
         effective_ip = ip_address or get_current_ip_address()
         effective_ua = user_agent or get_current_user_agent()
 
-        auth = ScopedAuthorizer(user=actor, target=org)
+        auth = ScopedAuthorizer(user=actor, target=org, allow_inactive_target=True)
         auth.require(
             "iam.organizations.deactivate",
             ip_address=effective_ip,
@@ -549,7 +572,10 @@ class OrganizationService:
         org.save(update_fields=["status", "updated_at"])
 
         org.refresh_from_db()
-        self._invalidate_tenant_accessible_orgs_cache(root_organization_id=org.root_id)
+        root_id = org.root_id
+        transaction.on_commit(
+            lambda: self._invalidate_tenant_accessible_orgs_cache(root_organization_id=root_id)
+        )
 
         after_dto = OrganizationDTO.from_model(org)
         audit_service.log_action(
@@ -617,7 +643,10 @@ class OrganizationService:
         org.save(update_fields=["status", "updated_at"])
 
         org.refresh_from_db()
-        self._invalidate_tenant_accessible_orgs_cache(root_organization_id=org.root_id)
+        root_id = org.root_id
+        transaction.on_commit(
+            lambda: self._invalidate_tenant_accessible_orgs_cache(root_organization_id=root_id)
+        )
 
         after_dto = OrganizationDTO.from_model(org)
         audit_service.log_action(

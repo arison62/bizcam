@@ -38,8 +38,7 @@ from apps.core.exceptions import (
 from apps.core.pagination import paginate_queryset
 from apps.iam.auth import session_lifecycle
 from apps.iam.auth.session_cache import session_cache
-from apps.iam.dto import membership as membership_dtos
-from apps.iam.dto.membership import InviteMemberDTO, MembershipDTO
+from apps.iam.dto.membership import InviteMemberDTO, MemberDTO, MembershipDTO
 from apps.iam.dto.organization import OrganizationDTO
 from apps.iam.dto.role import AssignRoleDTO, RoleAssignmentDTO
 from apps.iam.dto.user import (
@@ -77,6 +76,7 @@ from apps.iam.services.role import RoleService
 logger = logging.getLogger(__name__)
 
 PASSWORD_RESET_TOKEN_TTL_MINUTES = 30
+PLATFORM_ORG_ID = uuid.UUID(int=0)
 
 
 class UserService:
@@ -152,10 +152,16 @@ class UserService:
 
         set_current_user_id(user.id)
         set_current_organization_id(organization.id)
-        session_cache.set_cached_accessible_org_ids(user.id, {organization.id})
-        session_cache.set_user_active_organization_id(
-            user_id=user.id,
-            organization_id=organization.id,
+        reg_user_id = user.id
+        reg_org_id = organization.id
+        transaction.on_commit(
+            lambda: (
+                session_cache.set_cached_accessible_org_ids(reg_user_id, {reg_org_id}),
+                session_cache.set_user_active_organization_id(
+                    user_id=reg_user_id,
+                    organization_id=reg_org_id,
+                ),
+            )
         )
 
         result = RegisterResultDTO(
@@ -238,10 +244,16 @@ class UserService:
             for role_id in data.role_ids
         ]
 
-        session_cache.clear_user_accessible_orgs(employee.id)
-        session_cache.set_user_active_organization_id(
-            user_id=employee.id,
-            organization_id=target_org.id,
+        emp_id = employee.id
+        emp_org_id = target_org.id
+        transaction.on_commit(
+            lambda: (
+                session_cache.clear_user_accessible_orgs(emp_id),
+                session_cache.set_user_active_organization_id(
+                    user_id=emp_id,
+                    organization_id=emp_org_id,
+                ),
+            )
         )
 
         result = EmployeeResultDTO(
@@ -284,17 +296,11 @@ class UserService:
         auth = ScopedAuthorizer(user=actor, target=target_org)
         auth.require("iam.members.create", ip_address=ip_address, user_agent=user_agent)
 
-        identifier = getattr(data, "identifier", None)
-        if identifier:
-            invited_user = (
-                User.objects.filter(is_active=True)
-                .filter(Q(email__iexact=identifier) | Q(phone=identifier))
-                .first()
-            )
-        else:
-            invited_user = User.objects.filter(
-                id=getattr(data, "user_id", None), is_active=True
-            ).first()
+        invited_user = (
+            User.objects.filter(is_active=True)
+            .filter(Q(email__iexact=data.identifier) | Q(phone=data.identifier))
+            .first()
+        )
 
         if invited_user is None:
             raise NotFoundError("Utilisateur introuvable ou inactif.")
@@ -337,7 +343,8 @@ class UserService:
             for role_id in data.role_ids
         ]
 
-        session_cache.clear_user_accessible_orgs(invited_user.id)
+        invited_uid = invited_user.id
+        transaction.on_commit(lambda: session_cache.clear_user_accessible_orgs(invited_uid))
 
         result = EmployeeResultDTO(
             user=UserDTO.from_model(invited_user),
@@ -405,7 +412,8 @@ class UserService:
         membership.activated_at = timezone.now()
         membership.save(update_fields=["status", "activated_at", "updated_at"])
 
-        session_cache.clear_user_accessible_orgs(user.id)
+        accept_uid = user.id
+        transaction.on_commit(lambda: session_cache.clear_user_accessible_orgs(accept_uid))
 
         dto = MembershipDTO.from_model(membership)
         audit_service.log_action(
@@ -452,7 +460,7 @@ class UserService:
         if membership is None:
             raise NotFoundError("Membre introuvable dans cette organisation.")
 
-        if membership.user_id == actor.id:
+        if membership.user_id == actor.id and not actor.is_superuser:
             raise PermissionDeniedError("Vous ne pouvez pas révoquer votre propre appartenance.")
 
         actor_max_rank, _ = self._role_service._get_actor_authority(actor=actor, target_org=target_org)
@@ -473,8 +481,9 @@ class UserService:
         membership.revoked_at = now
         membership.save(update_fields=["status", "revoked_at", "updated_at"])
 
-        session_cache.clear_user_accessible_orgs(membership.user_id)
-        self._revoke_user_sessions(membership.user_id)
+        revoked_uid = membership.user_id
+        transaction.on_commit(lambda: session_cache.clear_user_accessible_orgs(revoked_uid))
+        session_lifecycle.revoke_sessions_by_user_id(membership.user_id)
 
         dto = MembershipDTO.from_model(membership)
         audit_service.log_action(
@@ -497,10 +506,10 @@ class UserService:
         organization_id: Optional[uuid.UUID] = None,
         page: int = 1,
         per_page: int = 20,
-    ) -> PaginatedResult:
+    ) -> PaginatedResult[MemberDTO]:
         """
-        Liste paginée des membres ayant accès à l'organisation cible avec `select_related("user")` (MB1 — T4).
-        Utilise `MemberDTO` s'il est défini dans `dto/membership.py`, sinon `MembershipDTO`.
+        Liste paginée des membres (actifs ou invités) ayant accès à l'organisation cible
+        avec `select_related("user")` (MB1 — T4).
         """
         target_org = self._org_service.resolve_target_organization(
             actor=actor,
@@ -509,10 +518,12 @@ class UserService:
         auth = ScopedAuthorizer(user=actor, target=target_org)
         auth.require("iam.members.read")
 
+        visible_statuses = [Membership.Status.ACTIVE, Membership.Status.INVITED]
+
         if target_org.parent_id is None:
             qs = (
                 Membership.objects.select_related("user")
-                .filter(organization_id=target_org.id)
+                .filter(organization_id=target_org.id, status__in=visible_statuses)
                 .order_by("-created_at")
             )
         else:
@@ -532,12 +543,11 @@ class UserService:
             )
             qs = (
                 Membership.objects.select_related("user")
-                .filter(id__in=member_ids)
+                .filter(id__in=member_ids, status__in=visible_statuses)
                 .order_by("-created_at")
             )
 
-        dto_cls = getattr(membership_dtos, "MemberDTO", MembershipDTO)
-        return paginate_queryset(qs, dto_cls, page, per_page)
+        return paginate_queryset(qs, MemberDTO, page, per_page)
 
     # ==========================================================================
     # 4. Activation, Profil Utilisateur (M1, M2 — UC-014, UC-027, UC-028)
@@ -647,10 +657,13 @@ class UserService:
         user.set_password(data.new_password)
         user.save(update_fields=["password", "updated_at"])
 
+        current_sid = data.current_session_id or get_current_session_id()
+        if current_sid is not None:
+            session_lifecycle.update_session_auth_hash(current_sid, user)
+
         revoked_count = 0
         if data.revoke_other_sessions:
-            current_sid = data.current_session_id or get_current_session_id()
-            revoked_count = self._revoke_user_sessions(
+            revoked_count = session_lifecycle.revoke_sessions_by_user_id(
                 user.id,
                 exclude_session_id=current_sid,
             )
@@ -687,9 +700,7 @@ class UserService:
         if user is None:
             return
 
-        org_id = self._resolve_audit_organization_id(user=user)
-        if org_id is None:
-            return
+        org_id = self._resolve_audit_organization_id(user=user) or PLATFORM_ORG_ID
 
         raw_token = secrets.token_urlsafe(32)
         token_hash = self._hash_reset_token(raw_token)
@@ -740,7 +751,7 @@ class UserService:
         user.set_password(data.new_password)
         user.save(update_fields=["password", "updated_at"])
 
-        revoked_count = self._revoke_user_sessions(user.id)
+        revoked_count = session_lifecycle.revoke_sessions_by_user_id(user.id)
         org_id = self._resolve_audit_organization_id(user=user)
 
         sec_meta = SecurityMetadataDTO(
@@ -770,23 +781,6 @@ class UserService:
     # ==========================================================================
     # 6. Helpers internes
     # ==========================================================================
-
-    @staticmethod
-    def _revoke_user_sessions(
-        user_id: uuid.UUID,
-        *,
-        exclude_session_id: Optional[uuid.UUID] = None,
-    ) -> int:
-        """Compatibilité avec `revoke_sessions_by_user_id` et `revoke_all_user_sessions`."""
-        if hasattr(session_lifecycle, "revoke_sessions_by_user_id"):
-            return session_lifecycle.revoke_sessions_by_user_id(
-                user_id,
-                exclude_session_id=exclude_session_id,
-            )
-        return session_lifecycle.revoke_all_user_sessions(
-            User(id=user_id),
-            exclude_session_id=exclude_session_id,
-        )
 
     @staticmethod
     def _assert_unique_identifiers(*, email: str | None, phone: str | None) -> None:

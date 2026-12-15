@@ -2,16 +2,15 @@
 """
 Middlewares IAM & Contexte d'Organisation (alignés sur `django.contrib.sessions` et `build_error_response` — T17) :
 
-1. `IAMSessionMiddleware` (alias `IAMSessionRevocationMiddleware` pour `config/settings/base.py`) :
-   - Valide le jeton JWT Bearer (via `decode_access`, claim `sid` ou `session_id`) ou la session Django.
+1. `IAMSessionMiddleware` :
+   - Valide le jeton JWT Bearer (via `decode_access`, claims `sid` ou `session_id`) ou la session Django.
+   - Ignore les en-têtes Bearer obsolètes sur les routes publiques d'authentification (`PUBLIC_AUTH_PATHS`).
    - Résout la session une seule fois via `session_lifecycle.resolve_session(session_id)` et attache
      `request.session_row = resolved` (sans jamais écraser `request.session` sur un appel API Bearer).
-   - En cas de jeton invalide (`invalid_token`) ou de session révoquée/expirée (`session_revoked`), renvoie
-     l'enveloppe standardisée `ErrorResponse` via `build_error_response`.
    - Injecte `user_id`, `session_id` (UUID), `ip_address` et `user_agent` dans `apps.core.context`.
 
 2. `UserContextMiddleware` :
-   - Assure la compatibilité avec `config/settings/base.py` en positionnant `user_id` dans `request_context`.
+   - Positionne `user_id` dans `request_context` s'il n'est pas déjà défini par `IAMSessionMiddleware`.
 
 3. `OrganizationContextMiddleware` :
    - Vérifie l'en-tête `X-Organization-Id` (400 `invalid_organization_header`, 403 `organization_access_denied`).
@@ -43,6 +42,17 @@ ORGANIZATION_HEADER = "X-Organization-Id"
 SESSION_ORG_KEY = "current_organization_id"
 SESSION_IAM_ID_KEY = "iam_session_id"
 
+# Routes publiques (`auth=None`) : un Bearer expiré envoyé par erreur ne doit pas les bloquer en 401.
+PUBLIC_AUTH_PATHS = frozenset(
+    {
+        "/api/v1/auth/login",
+        "/api/v1/auth/refresh",
+        "/api/v1/auth/register",
+        "/api/v1/auth/password/forgot",
+        "/api/v1/auth/password/reset",
+    }
+)
+
 
 def _extract_client_ip(request: HttpRequest) -> Optional[str]:
     forwarded_for = request.headers.get("X-Forwarded-For")
@@ -66,16 +76,19 @@ class IAMSessionMiddleware:
 
         session_id: Optional[uuid.UUID] = None
         user_id: Optional[uuid.UUID] = None
-        request.session_row = None # type: ignore
+        request.session_row = None  # type: ignore[attr-defined]
 
-        # 1. Authentification JWT Bearer
+        normalized_path = request.path.rstrip("/")
+        is_public_auth = normalized_path in PUBLIC_AUTH_PATHS
+
+        # 1. Authentification JWT Bearer (ignorée sur les routes publiques auth=None)
         auth_header = request.headers.get("Authorization", "")
-        has_bearer = auth_header.startswith("Bearer ")
+        has_bearer = auth_header.startswith("Bearer ") and not is_public_auth
         if has_bearer:
             token = auth_header.removeprefix("Bearer ").strip()
             try:
                 payload = decode_access(token)
-                raw_sid = payload.get("sid")
+                raw_sid = payload.get("sid") or payload.get("session_id")
                 session_id = uuid.UUID(str(raw_sid))
             except Exception:
                 return build_error_response(
@@ -86,7 +99,7 @@ class IAMSessionMiddleware:
                 )
 
         # 2. Fallback Session Django (Django Admin / Inertia)
-        if not has_bearer and hasattr(request, "session"):
+        if not has_bearer and not is_public_auth and hasattr(request, "session"):
             raw_sid = request.session.get(SESSION_IAM_ID_KEY) or request.session.session_key
             if raw_sid:
                 try:
@@ -110,11 +123,11 @@ class IAMSessionMiddleware:
                     )
                 session_id = None
             else:
-                request.session_row = resolved # type: ignore
+                request.session_row = resolved  # type: ignore[attr-defined]
                 user_id = resolved.user_id
 
         # 4. Cohabitation avec l'utilisateur Django standard (Django Admin)
-        if user_id is None:
+        if user_id is None and not is_public_auth:
             django_user = getattr(request, "user", None)
             if django_user is not None and getattr(django_user, "is_authenticated", False):
                 user_id = django_user.id
@@ -131,7 +144,7 @@ class IAMSessionMiddleware:
 class UserContextMiddleware:
     """
     Positionne `current_user_id` dans `apps.core.context` s'il n'est pas déjà défini
-    par `IAMSessionRevocationMiddleware`.
+    par `IAMSessionMiddleware`.
     """
 
     def __init__(self, get_response):
@@ -178,7 +191,7 @@ class OrganizationContextMiddleware:
         resolved_org_id: Optional[uuid.UUID] = None
         header_val = request.headers.get(ORGANIZATION_HEADER)
 
-        # Cas 1 : Le navigateur envoie explicitement X-Organization-Id
+        # Cas 1 : Le client envoie explicitement X-Organization-Id
         if header_val:
             try:
                 header_org_id = uuid.UUID(header_val.strip())
@@ -239,7 +252,7 @@ class OrganizationContextMiddleware:
             elif request.session.get(SESSION_ORG_KEY) != str(resolved_org_id):
                 request.session[SESSION_ORG_KEY] = str(resolved_org_id)
 
-        request.organization_id = resolved_org_id # type: ignore
+        request.organization_id = resolved_org_id  # type: ignore[attr-defined]
 
         with request_context(organization_id=resolved_org_id):
             response = self.get_response(request)

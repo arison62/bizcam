@@ -19,6 +19,15 @@ def hash_refresh(raw_token: str) -> str:
     return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
 
 
+def generate_access_token(user, session_id: str | uuid.UUID) -> str:
+    """Génère uniquement un access token JWT lié à `sid` (utilisé lors du refresh)."""
+    sid_uuid = uuid.UUID(str(session_id))
+    access = AccessToken.for_user(user)
+    access["sid"] = sid_uuid.hex
+    access["session_id"] = str(sid_uuid)
+    return str(access)
+
+
 def generate_token_pair(user, session_id: str | uuid.UUID) -> tuple[str, str]:
     """
     Génère une paire `(access_token, refresh_token)` liée à la clé de session `sid`.

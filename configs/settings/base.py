@@ -39,14 +39,12 @@ INSTALLED_APPS = [
     # Third-party
     'channels',
     'pgtrigger',
-    'debug_toolbar',
     'huey.contrib.djhuey',
     'django_vite',
     'inertia',
     'ninja',
     'ninja_extra',
     'ninja_jwt',
-    'ninja_jwt.token_blacklist',
 
     # BizCam Domains
     'apps.core',
@@ -55,7 +53,6 @@ INSTALLED_APPS = [
 
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
-    "debug_toolbar.middleware.DebugToolbarMiddleware",   
     "apps.core.middleware.CorrelationIdMiddleware",      
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
@@ -97,11 +94,24 @@ CACHES = {
     }
 }
 
-SESSION_CACHE = {
+SESSION_ENGINE = env.str(
+    "SESSION_ENGINE",
+    default="django.contrib.sessions.backends.db",
+)
+
+IAM_SESSION_LIMITS = {
+    "MAX_SESSIONS_PER_USER": env.int("IAM_MAX_SESSIONS_PER_USER", default=10),
+    "MAX_SESSIONS_PER_DEVICE": env.int("IAM_MAX_SESSIONS_PER_DEVICE", default=3),
+    "MAX_DEVICES_PER_USER": env.int("IAM_MAX_DEVICES_PER_USER", default=5),
+    "OVERFLOW_STRATEGY": env.str("IAM_SESSION_OVERFLOW_STRATEGY", default="EVICT_OLDEST"),
+}
+
+IAM_ORG_CACHE = {
     "POSITIVE_TTL": env.int("SESSION_CACHE_POSITIVE_TTL", default=300),
-    "NEGATIVE_TTL": env.int("SESSION_CACHE_NEGATIVE_TTL", default=30),
     "VERSION": env.str("SESSION_CACHE_VERSION", default="v1"),
 }
+
+SILENCED_SYSTEM_CHECKS = ["auth.W004"]
 
 # ==============================================================================
 # AUTHENTICATION & IAM
@@ -121,10 +131,10 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 NINJA_JWT = {
-    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30), 
+    'ACCESS_TOKEN_LIFETIME': timedelta(minutes=30),
     'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
-    'ROTATE_REFRESH_TOKENS': True,
-    'BLACKLIST_AFTER_ROTATION': True,
+    'ROTATE_REFRESH_TOKENS': False,
+    'BLACKLIST_AFTER_ROTATION': False,
     "AUTH_HEADER_TYPES": ("Bearer",),
     "AUTH_HEADER_NAME": "HTTP_AUTHORIZATION",
     'USER_ID_FIELD': 'id',

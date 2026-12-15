@@ -112,14 +112,13 @@ class UpdateRoleDTO(BaseDTO):
 class AssignRoleDTO(BaseDTO):
     """
     Entrée pour affecter un rôle à un membre sur une organisation cible.
-    `propagate=True` par défaut afin que le rôle couvre automatiquement les sous-organisations
-    enfants de l'organisation cible (sauf si `propagate=False` est explicitement demandé).
+    `propagate=False` par défaut (cloisonnement strict — T13).
     """
 
     membership_id: uuid.UUID
     role_id: uuid.UUID
     organization_id: Optional[uuid.UUID] = None
-    propagate: bool = True
+    propagate: bool = False
     expires_at: Optional[datetime] = None
 
     ip_address: Optional[str] = None
@@ -127,12 +126,13 @@ class AssignRoleDTO(BaseDTO):
 
 
 class UpdateAssignmentDTO(BaseDTO):
-    """Entrée pour mettre à jour une affectation (révocation + recréation atomique)."""
+    """Entrée pour mettre à jour une affectation (révocation + recréation atomique — T7)."""
 
     role_id: Optional[uuid.UUID] = None
     organization_id: Optional[uuid.UUID] = None
     propagate: Optional[bool] = None
     expires_at: Optional[datetime] = None
+    clear_expires_at: bool = False
 
     ip_address: Optional[str] = None
     user_agent: Optional[str] = None

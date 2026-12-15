@@ -165,7 +165,7 @@ class Organization(BizcamBaseModel):
 
     def save(self, *args, **kwargs):
         """Garantit l'immuabilité de la hiérarchie après création."""
-        if self.pk is not None:
+        if not self._state.adding:
             for field_name in _IMMUTABLE_FIELDS:
                 if getattr(self, field_name) != self._loaded[field_name]:
                     label = field_name.removesuffix("_id")

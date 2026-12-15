@@ -13,9 +13,6 @@ from typing import List, Optional
 from pydantic import EmailStr, Field, model_validator
 
 from apps.core.dtos import BaseDTO
-from apps.iam.dto.membership import MembershipDTO
-from apps.iam.dto.organization import OrganizationDTO
-from apps.iam.dto.role import RoleAssignmentDTO
 
 
 class UserDTO(BaseDTO):
@@ -28,9 +25,14 @@ class UserDTO(BaseDTO):
     last_name: Optional[str] = None
     avatar_file_id: Optional[uuid.UUID] = None
     is_active: bool
-    last_login_at: Optional[datetime] = None
+    last_login_at: Optional[datetime] = Field(default=None, validation_alias="last_login")
     created_at: datetime
     updated_at: datetime
+
+
+from apps.iam.dto.membership import MembershipDTO  # noqa: E402
+from apps.iam.dto.organization import OrganizationDTO  # noqa: E402
+from apps.iam.dto.role import RoleAssignmentDTO  # noqa: E402
 
 
 class SecurityMetadataDTO(BaseDTO):
@@ -87,9 +89,8 @@ class CreateEmployeeDTO(BaseDTO):
     """
     Entrée pour la création d'un employé par un employeur.
     - `organization_id` est optionnel : s'il est omis, l'organisation courante du contexte (`context.py`)
-      est utilisée. S'il cible une sous-organisation enfant, les droits de l'employé seront
-      strictement cantonnés à cette sous-organisation (et ses descendants si `propagate=True`).
-    - `role_ids` contient le(s) rôle(s) métier existant(s) (ex: Comptable, Caissier) à lui affecter.
+      est utilisée.
+    - `propagate` vaut `False` par défaut (cloisonnement strict sur l'organisation cible).
     """
 
     organization_id: Optional[uuid.UUID] = None
@@ -100,7 +101,7 @@ class CreateEmployeeDTO(BaseDTO):
     last_name: str = Field(min_length=1, max_length=100)
 
     role_ids: List[uuid.UUID] = Field(min_length=1)
-    propagate: bool = True
+    propagate: bool = False
     expires_at: Optional[datetime] = None
 
     ip_address: Optional[str] = None

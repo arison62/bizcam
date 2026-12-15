@@ -31,8 +31,8 @@ class RoleAssignment(models.Model):
     """
     Délégation d'un rôle à un membre sur un périmètre (Organisation).
     Immuable une fois créée (la mutation se fait par révocation/recréation).
-    `propagate=True` par défaut afin que tout rôle donné sur une organisation parente
-    couvre automatiquement ses sous-organisations enfants (sauf si `propagate=False` est choisi).
+    `propagate=False` par défaut (cloisonnement strict). Seul le rôle système `OWNER`
+    force `propagate=True` lors de `register` et `create_tenant`.
     """
 
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
@@ -51,7 +51,7 @@ class RoleAssignment(models.Model):
         related_name="role_assignments",
         db_column="organization_id",
     )
-    propagate = models.BooleanField(default=True)
+    propagate = models.BooleanField(default=False)
     created_by = models.ForeignKey(
         User,
         null=True,

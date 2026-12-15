@@ -9,10 +9,14 @@ DEBUG = True
 
 ALLOWED_HOSTS = ["*"]
 
-# Debug toolbar settings
-INTERNAL_IPS = [
-    "127.0.0.1",
+# Debug toolbar (développement uniquement)
+INSTALLED_APPS = [*INSTALLED_APPS, "debug_toolbar"]
+MIDDLEWARE = [
+    MIDDLEWARE[0],
+    "debug_toolbar.middleware.DebugToolbarMiddleware",
+    *MIDDLEWARE[1:],
 ]
+INTERNAL_IPS = ["127.0.0.1", "localhost"]
 
 # If use HMR or not.
 DJANGO_VITE = {

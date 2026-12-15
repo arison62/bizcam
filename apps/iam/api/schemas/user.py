@@ -35,7 +35,6 @@ class UserDetailOut(Schema):
     last_name: Optional[str] = None
     avatar_file_id: Optional[uuid.UUID] = None
     is_active: bool
-    must_change_password: bool = False
     last_login_at: Optional[datetime] = None
     created_at: datetime
     updated_at: datetime

@@ -35,7 +35,7 @@ class CheckPermissionOut(Schema):
     """Résultat du test d'autorisation (P2)."""
 
     permission_code: str
-    organization_id: uuid.UUID
+    organization_id: Optional[uuid.UUID] = None
     allowed: bool
 
 

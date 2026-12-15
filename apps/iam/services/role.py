@@ -130,11 +130,8 @@ class RoleService:
         user_agent = data.user_agent or get_current_user_agent()
 
         role = (
-            Role.objects.filter(
-                id=role_id,
-                organization_id=target_org.root_id,
-                is_active=True,
-            )
+            Role.objects.filter(id=role_id, is_active=True)
+            .filter(Q(organization__isnull=True) | Q(organization_id=target_org.root_id))
             .first()
         )
         if role is None:
@@ -236,11 +233,8 @@ class RoleService:
         effective_ua = user_agent or get_current_user_agent()
 
         role = (
-            Role.objects.filter(
-                id=role_id,
-                organization_id=target_org.root_id,
-                is_active=True,
-            )
+            Role.objects.filter(id=role_id, is_active=True)
+            .filter(Q(organization__isnull=True) | Q(organization_id=target_org.root_id))
             .first()
         )
         if role is None:
@@ -267,7 +261,9 @@ class RoleService:
         RoleAssignment.objects.active().filter(role=role).update(revoked_at=now)
 
         if affected_user_ids:
-            session_cache.clear_users_accessible_orgs(affected_user_ids)
+            transaction.on_commit(
+                lambda: session_cache.clear_users_accessible_orgs(affected_user_ids)
+            )
 
         result = RoleDTO.from_model(role)
         audit_service.log_action(
@@ -397,7 +393,10 @@ class RoleService:
             created_by_id=actor.id,
         )
 
-        session_cache.clear_user_accessible_orgs(membership.user_id)
+        member_user_id = membership.user_id
+        transaction.on_commit(
+            lambda: session_cache.clear_user_accessible_orgs(member_user_id)
+        )
 
         result = RoleAssignmentDTO.from_model(assignment)
         audit_service.log_action(
@@ -429,7 +428,7 @@ class RoleService:
         Modifie une affectation de rôle par révocation + recréation (RA2 — T7).
         Gère `clear_expires_at=True` pour rendre une affectation permanente.
         """
-        clear_expires = getattr(data, "clear_expires_at", False)
+        clear_expires = data.clear_expires_at
         if clear_expires and data.expires_at is not None:
             raise BusinessValidationError(
                 "Impossible de fournir 'expires_at' lorsque 'clear_expires_at' vaut True.",
@@ -507,7 +506,10 @@ class RoleService:
         assignment.revoked_at = timezone.now()
         assignment.save(update_fields=["revoked_at"])
 
-        session_cache.clear_user_accessible_orgs(assignment.membership.user_id)
+        revoked_user_id = assignment.membership.user_id
+        transaction.on_commit(
+            lambda: session_cache.clear_user_accessible_orgs(revoked_user_id)
+        )
 
         result = RoleAssignmentDTO.from_model(assignment)
         audit_service.log_action(
